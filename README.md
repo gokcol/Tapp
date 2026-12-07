@@ -1,8 +1,8 @@
-# Tapp Find 0.1.3
+# Tapp Find 0.1.4
 
 **File & Content Search**
 
-Formerly MyFind and Calico Sleuth. Version 0.1.3 introduces the Tapp Find name, with the same calico cat icon and subtitle. Content search is planned; the current app searches file names and metadata.
+Formerly MyFind and Calico Sleuth. Version 0.1.4 improves the component structure and preserves the search, language-pack, date-filter, and file-details workflows. The calico cat icon and subtitle are unchanged. Content search is planned; the current app searches file names and metadata.
 
 A local desktop file finder for macOS, Windows, and Linux. Built with Rust, Tauri 2, React, and TypeScript.
 

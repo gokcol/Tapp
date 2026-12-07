@@ -6,7 +6,7 @@ Tapp Find (formerly MyFind and Calico Sleuth) is a local file-search application
 
 ## Files and searches
 
-The app reads file names, paths, sizes, types, and timestamps in locations you select. It can query the operating system's local search index. Search results are processed on your computer and are not sent to the developer. Version 0.1.3 does not search document contents.
+The app reads file names, paths, sizes, types, and timestamps in locations you select. It can query the operating system's local search index. Search results are processed on your computer and are not sent to the developer. Version 0.1.4 does not search document contents.
 
 Saved searches, selected paths in those searches, and imported language packs are stored locally. You can remove saved searches in the app. CSV exports are written only to the destination you choose and may contain file names and paths; you control whether to share them.
 

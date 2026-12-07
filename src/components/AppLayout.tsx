@@ -181,7 +181,7 @@ export function AppLayout() {
       <aside>
         <div className="brand">
           <img src={appIcon} alt="Searching calico cat" />
-          <div className="brand-name">Tapp Find<small>0.1.3</small></div>
+          <div className="brand-name">Tapp Find<small>0.1.4</small></div>
           <div className="brand-subtitle">File &amp; Content Search</div>
         </div>
 
