@@ -23,11 +23,11 @@ The calico cat icon, subtitle, app identities, and saved-search storage are unch
 
 ## Validation
 
-17 JavaScript tests cover parsing and React interactions, including language-pack persistence, local dates, search criteria, keyboard focus, result details, and scroll reset. Five Rust tests cover the search engine. Release packages are built and checked for their target platforms.
+17 JavaScript tests cover parsing and React interactions, including language-pack persistence, local dates, search criteria, keyboard focus, result details, and scroll reset. Five Rust tests cover the search engine. Windows and Linux builds passed [GitHub Actions](https://github.com/gokcol/Tapp/actions/runs/47740601901). The Windows MSIX passed installation, activation, metadata search, language interpretation, Unicode filenames, CSV checks, and uninstall. WACK reported an overall PASS with the documented optional process-launch flag. Windows index coverage could not be exercised on the hosted runner. Apple accepted Mac notarization, and the installed Mac app passed a native folder-search and details-panel smoke test.
 
 ## Microsoft Store
 
-The Store package version is 1.0.4.0. Store availability is subject to Microsoft's certification; GitHub downloads are available independently.
+Microsoft Store update 2, package version 1.0.4.0, was submitted on 7 December 2026 and is in certification. It will publish automatically after approval. The previous version remains available while Microsoft reviews this update; GitHub downloads are available independently.
 
 ## Known limitations
 

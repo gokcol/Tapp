@@ -7,8 +7,8 @@ Tapp Find uses the same unsigned MSIX submission approach as 7TXT and Bediz. Mic
 - Identity: OrhanGkl.CalicoSleuth
 - Publisher: CN=A9F0208B-CC43-472D-AE82-9FE4556DC935
 - Publisher display name: Orhan Gökçöl
-- Application version: 0.1.3
-- Store package version: 1.0.3.0 (independent four-part version with nonzero major and zero revision)
+- Application version: 0.1.4
+- Store package version: 1.0.4.0 (independent four-part version with nonzero major and zero revision)
 - Target: Windows 11 x64, using its system Evergreen WebView2 runtime
 - Capability: runFullTrust, required for the native desktop filesystem search and Windows Search integration
 - Privacy URL: https://github.com/gokcol/Tapp/blob/main/PRIVACY.md
@@ -18,16 +18,15 @@ The package uses standard MSIX virtualization. Store and direct-download install
 
 Tapp Find was reserved for this existing product on 22 November 2026. The package identity and Store ID are retained from Calico Sleuth. Version 0.1.3 uses the new display name, listing text, and Windows screenshots.
 
-## Submission status — 23 November 2026
+## Submission status — 7 December 2026
 
-Submission 1 (`1152921505702471578`) was resubmitted on 23 November 2026 with Tapp Find 0.1.3 (MSIX 1.0.3.0) and is **In certification**, with pre-processing underway. It replaces the pending Calico Sleuth 0.1.2 submission. All submission sections are complete. Availability is free, public, and worldwide, with automatic publication after certification. The age rating is Everyone / 3+ where applicable. The listing includes two screenshots captured from the installed Windows package.
+Submission 2 (`1152921505702619552`) was submitted on 7 December 2026 with Tapp Find 0.1.4 (MSIX 1.0.4.0) and is **In certification**, with pre-processing underway. The previous submission is published in Microsoft Store and remains available during review. All required sections are complete. Existing free, public, worldwide availability and Everyone / 3+ ratings are retained, with automatic publication after certification. The listing includes updated release notes and two screenshots captured from the installed Windows package.
 
 - [Partner Center submission](https://partner.microsoft.com/en-us/dashboard/products/9P6GJDKZ9FDM/overview)
 - [Public Store listing, available after publishing](https://apps.microsoft.com/detail/9P6GJDKZ9FDM)
-- [GitHub 0.1.3 release](https://github.com/gokcol/Tapp/releases/tag/v0.1.3)
-- Verified release commit: `570b75dbea3da67f4d5ac9f035fea829f4f7e374`
-- [Windows and Linux verification](https://github.com/gokcol/Tapp/actions/runs/45041503572)
-- [Release-tag verification](https://github.com/gokcol/Tapp/actions/runs/45042410527)
+- [GitHub 0.1.4 release](https://github.com/gokcol/Tapp/releases/tag/v0.1.4)
+- Verified release commit: `34cac5ac7436bfac747fd4b7a8993a7950a24e99`
+- [Windows and Linux verification](https://github.com/gokcol/Tapp/actions/runs/47740601901)
 
 The packaged-app tests passed installation, activation, metadata search, common-language rule interpretation, Unicode filenames, CSV formula escaping, and uninstall. Windows Search was unavailable on the hosted runner; the test verified graceful completion with that warning, not indexed-result coverage. WACK reported an overall PASS, with an optional blocked-executable scan flag for process-launch references. The PowerShell index query and full-trust desktop operations are explained in the certification notes and capability justification. Microsoft's final certification remains pending.
 
@@ -51,7 +50,7 @@ Common search phrases are supported in English, German, French, Spanish, and Tur
 
 Your files and searches stay on your device. No account, advertising, analytics, or subscription is required.
 
-Version 0.1.3 is an early release. "File & Content Search" is our product subtitle; searching inside documents is planned and is not available yet. Current searches use file names and metadata. Natural-language support covers common patterns, not arbitrary sentences. Results are capped at 50,000 and index-only coverage may be incomplete.
+Version 0.1.4 is an early release. "File & Content Search" is our product subtitle; searching inside documents is planned and is not available yet. Current searches use file names and metadata. Natural-language support covers common patterns, not arbitrary sentences. Results are capped at 50,000 and index-only coverage may be incomplete.
 
 ## Certification notes
 
