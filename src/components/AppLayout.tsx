@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
-import { Search, Folder, FolderOpen, Plus, X, Bookmark, ScanSearch, Download } from 'lucide-react';
+import { Search, Folder, Plus, X, Bookmark, Download } from 'lucide-react';
 import { parse, packs, validatePattern } from '../parser.mjs';
 import appIcon from '../../src-tauri/icons/128x128.png';
 import { SearchBar } from './SearchBar';
@@ -113,7 +113,7 @@ export function AppLayout() {
   };
 
   const stopSearch = async () => {
-    try { await invoke('cancel'); } catch (e) { /* ignore */ }
+    try { await invoke('cancel'); } catch (e) { setStatus(String(e)); }
   };
 
   const chooseLocation = async () => {
@@ -134,11 +134,14 @@ export function AppLayout() {
   };
 
   const importPack = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const input = e.currentTarget;
     try {
-      const f = e.target.files?.[0];
+      const f = input.files?.[0];
       if (!f) return;
       const p = JSON.parse(await f.text());
-      if (!/^[a-z]{2,3}$/.test(p.code) || !p.name) throw Error('Pack needs code and name');
+      if (!p || typeof p.code !== 'string' || !/^[a-z]{2,3}$/.test(p.code) || typeof p.name !== 'string' || !p.name.trim()) {
+        throw Error('Pack needs code and name');
+      }
       for (const k of ['pdf', 'images', 'month', 'week', 'large', 'modified', 'created']) {
         validatePattern(p[k], k);
       }
@@ -146,9 +149,12 @@ export function AppLayout() {
       setCustom(next);
       localStorage.setItem('myfind-languages', JSON.stringify(next));
       setLanguage(p.code);
+      setAdvanced(false);
       setStatus('Language pack imported');
     } catch (e) {
       setStatus(String(e));
+    } finally {
+      input.value = '';
     }
   };
 
@@ -220,24 +226,31 @@ export function AppLayout() {
       {/* Main content */}
       <main>
         <SearchBar
-          text={text} setText={setText}
+          text={text} setText={value => {
+            setText(value);
+            setAdvanced(false);
+            if (!value.trim()) setRules([]);
+          }}
+          inputRef={inputRef}
           mode={mode} setMode={setMode}
           language={language} setLanguage={setLanguage}
           ready={ready} busy={busy}
           onInterpret={interpret} onStart={startSearch} onStop={stopSearch}
           onChooseLocation={chooseLocation} rootsCount={roots.length}
           notice={notice}
-        />
-
-        <RuleEditor
-          rules={rules} setRules={setRules}
-          any={any} setAny={setAny}
-          advanced={advanced} setAdvanced={setAdvanced}
-          hidden={hidden} setHidden={setHidden}
-          packages={packages} setPackages={setPackages}
-          sensitive={sensitive} setSensitive={setSensitive}
-          depth={depth} setDepth={setDepth}
-        />
+          languages={{ ...packs, ...custom }} onImportPack={importPack}
+          advanced={advanced} ruleCount={rules.length} onToggleRules={() => setAdvanced(!advanced)}
+        >
+          <RuleEditor
+            rules={rules} setRules={setRules}
+            any={any} setAny={setAny}
+            advanced={advanced} setAdvanced={setAdvanced}
+            hidden={hidden} setHidden={setHidden}
+            packages={packages} setPackages={setPackages}
+            sensitive={sensitive} setSensitive={setSensitive}
+            depth={depth} setDepth={setDepth}
+          />
+        </SearchBar>
 
         <div className="resultsbar">
           <strong>{rows.length.toLocaleString()} results</strong>
@@ -246,12 +259,15 @@ export function AppLayout() {
           <button disabled={!rows.length} onClick={exportResults}><Download /> Export</button>
         </div>
 
-        <ResultsList
-          rows={rows} sort={sort} ascending={ascending} setSort={setSort} setAscending={setAscending}
-          selected={selected} setSelected={setSelected} busy={busy}
-        />
+        <div className="results">
+          <ResultsList
+            rows={rows} sort={sort} ascending={ascending} setSort={setSort} setAscending={setAscending}
+            selected={selected} setSelected={setSelected} busy={busy}
+            onReveal={revealFile} searchId={jobRef.current}
+          />
 
-        {selected && <FileDetails file={selected} onClose={() => setSelected(null)} onReveal={revealFile} />}
+          {selected && <FileDetails file={selected} onClose={() => setSelected(null)} onReveal={revealFile} onError={setStatus} />}
+        </div>
 
         <footer role="status">{status}</footer>
       </main>

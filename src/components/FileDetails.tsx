@@ -1,4 +1,5 @@
 import React from 'react';
+import { File, FolderOpen, X } from 'lucide-react';
 
 type Row = { name: string; path: string; extension: string; kind: string; size: number; modified: number; created: number | null; accessed: number | null };
 
@@ -6,6 +7,7 @@ type Props = {
   file: Row;
   onClose: () => void;
   onReveal: (path: string) => Promise<void>;
+  onError: (message: string) => void;
 };
 
 function bytes(n: number): string {
@@ -19,19 +21,19 @@ function date(n: number | null): string {
   return n ? new Date(n).toLocaleString() : 'Unavailable';
 }
 
-export function FileDetails({ file, onClose, onReveal }: Props) {
+export function FileDetails({ file, onClose, onReveal, onError }: Props) {
   const copyPath = async () => {
-    try { await navigator.clipboard.writeText(file.path); } catch (e) { /* ignore */ }
+    try { await navigator.clipboard.writeText(file.path); } catch (e) { onError(String(e)); }
   };
 
   return (
     <section className="details">
       <div className="toolbar">
         FILE DETAILS
-        <button aria-label="Close details" onClick={onClose}><span className="icon">✕</span></button>
+        <button aria-label="Close details" onClick={onClose}><X /></button>
       </div>
 
-      <span className="icon" style={{ fontSize: 48 }}>📄</span>
+      <File size={48} />
       <h3>{file.name}</h3>
 
       <dl>
@@ -42,12 +44,9 @@ export function FileDetails({ file, onClose, onReveal }: Props) {
         <dt>Accessed</dt><dd>{date(file.accessed)}</dd>
       </dl>
 
-      <p style={{ wordBreak: 'break-all', fontSize: 12, color: '#6b7280' }}>{file.path}</p>
-
-      <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
-        <button onClick={() => onReveal(file.path)}>📂 Reveal in folder</button>
-        <button onClick={copyPath}>📋 Copy path</button>
-      </div>
+      <p>{file.path}</p>
+      <button onClick={() => onReveal(file.path)}><FolderOpen />Reveal in folder</button>
+      <button onClick={copyPath}>Copy path</button>
     </section>
   );
 }

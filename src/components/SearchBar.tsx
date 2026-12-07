@@ -1,5 +1,5 @@
 import React from 'react';
-import { Search, FolderOpen, Languages } from 'lucide-react';
+import { Search, FolderOpen, Languages, SlidersHorizontal, Square } from 'lucide-react';
 
 type Props = {
   text: string;
@@ -16,12 +16,20 @@ type Props = {
   onChooseLocation: () => void;
   rootsCount: number;
   notice?: string;
+  inputRef: React.Ref<HTMLInputElement>;
+  languages: Record<string, { name: string }>;
+  onImportPack: React.ChangeEventHandler<HTMLInputElement>;
+  advanced: boolean;
+  ruleCount: number;
+  onToggleRules: () => void;
+  children?: React.ReactNode;
 };
 
 export function SearchBar({
   text, setText, mode, setMode, language, setLanguage,
   ready, busy, onInterpret, onStart, onStop,
   onChooseLocation, rootsCount, notice,
+  inputRef, languages, onImportPack, advanced, ruleCount, onToggleRules, children,
 }: Props) {
   return (
     <header>
@@ -31,6 +39,7 @@ export function SearchBar({
       <div className="searchbox">
         <Search />
         <input
+          ref={inputRef}
           value={text}
           onChange={e => { setText(e.target.value); }}
           onKeyDown={e => { if (e.key === 'Enter') onInterpret(); }}
@@ -38,7 +47,7 @@ export function SearchBar({
         />
         <button onClick={onInterpret}>Interpret</button>
         <button className="primary" disabled={!ready || busy} onClick={onStart}>Search</button>
-        {busy && <button onClick={onStop}><span className="icon">■</span> Stop</button>}
+        {busy && <button onClick={onStop}><Square /> Stop</button>}
       </div>
 
       <div className="toolbar">
@@ -54,17 +63,17 @@ export function SearchBar({
 
         <Languages />
         <select aria-label="Search language" value={language} onChange={e => setLanguage(e.target.value)}>
-          <option value="en">English</option>
-          <option value="de">Deutsch</option>
-          <option value="fr">Français</option>
-          <option value="es">Español</option>
-          <option value="tr">Türkçe</option>
+          {Object.entries(languages).map(([code, pack]) => (
+            <option key={code} value={code}>{pack.name}</option>
+          ))}
         </select>
 
-        <label className="import">+ Language<input type="file" accept=".json" /></label>
+        <label className="import">+ Language<input type="file" accept=".json" onChange={onImportPack} /></label>
+        <button aria-expanded={advanced} onClick={onToggleRules}><SlidersHorizontal />Rules ({ruleCount})</button>
       </div>
 
       {notice && <div className="notice">{notice}</div>}
+      {children}
     </header>
   );
 }

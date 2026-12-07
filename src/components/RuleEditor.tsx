@@ -1,4 +1,5 @@
 import React from 'react';
+import { Plus, X } from 'lucide-react';
 
 type Rule = { field: string; op: string; value: string };
 type Props = {
@@ -24,7 +25,8 @@ const numericOps = ['equals', 'greater', 'less', 'after', 'before'];
 
 function formatDateForInput(epochMs: number): string {
   const d = new Date(epochMs);
-  return d.toISOString().slice(0, 16);
+  if (!Number.isFinite(d.getTime())) return '';
+  return new Date(epochMs - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
 
 export function RuleEditor({
@@ -57,7 +59,7 @@ export function RuleEditor({
         {rules.map((r, i) => (
           <button key={i} onClick={() => setAdvanced(true)}>
             {r.field} {r.op.replace('_', ' ')}{' '}
-            {[...dateFields].includes(r.field) ? new Date(Number(r.value)).toLocaleDateString() : r.value}
+            {dateFields.includes(r.field) ? (r.value ? new Date(Number(r.value)).toLocaleString() : '') : r.value}
           </button>
         ))}
       </div>
@@ -73,7 +75,7 @@ export function RuleEditor({
           <option value="any">any</option>
         </select>
         rules
-        <button onClick={addRule}><span className="icon">+</span> Add rule</button>
+        <button onClick={addRule}><Plus /> Add rule</button>
       </div>
 
       {rules.map((r, i) => (
@@ -91,12 +93,12 @@ export function RuleEditor({
           </select>
 
           {[...dateFields].includes(r.field) ? (
-            <input aria-label="Date" type="datetime-local" value={r.value ? formatDateForInput(Number(r.value)) : ''} onChange={e => update(i, 'value', String(new Date(e.target.value).getTime()))} />
+            <input aria-label="Date" type="datetime-local" value={r.value ? formatDateForInput(Number(r.value)) : ''} onChange={e => update(i, 'value', e.target.value ? String(new Date(e.target.value).getTime()) : '')} />
           ) : (
             <input aria-label="Value" placeholder={r.field === 'size' ? 'Bytes' : r.field === 'kind' ? 'file, folder, symlink' : 'Value'} value={r.value} onChange={e => update(i, 'value', e.target.value)} />
           )}
 
-          <button aria-label="Remove rule" onClick={() => removeRule(i)}><span className="icon">✕</span></button>
+          <button aria-label="Remove rule" onClick={() => removeRule(i)}><X /></button>
         </div>
       ))}
 

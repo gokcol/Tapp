@@ -1,9 +1,10 @@
-// Validate a regex pattern for safety (rejects lookaheads/lookbehinds that could cause ReDoS)
+// Validate syntax and supported constructs, not execution-time/ReDoS safety.
 export function validatePattern(pattern, name) {
   if (typeof pattern !== 'string') throw Error(name + ' must be a string');
   if (pattern.length > 200) throw Error(name + ' exceeds 200 characters');
-  // Reject lookaheads/lookbehinds — they can cause catastrophic backtracking
-  if (pattern.includes('(?=' ) || pattern.includes('(?!') || pattern.includes('(?<=' ) || pattern.includes('(?<!')) {
+  new RegExp(pattern, 'iu');
+  // Language packs do not support lookaround assertions.
+  if (pattern.includes('(?=') || pattern.includes('(?!') || pattern.includes('(?<=') || pattern.includes('(?<!')) {
     throw Error(name + ' contains unsupported lookahead/lookbehind');
   }
 }
