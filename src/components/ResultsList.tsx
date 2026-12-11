@@ -1,5 +1,6 @@
 import React from 'react';
-import { File, ScanSearch } from 'lucide-react';
+import { File, Folder, ScanSearch } from 'lucide-react';
+import { ResultActions, FileActions } from './ResultActions';
 
 type Row = { name: string; path: string; extension: string; kind: string; size: number; modified: number; created: number | null; accessed: number | null };
 
@@ -12,12 +13,12 @@ type Props = {
   selected: Row | null;
   setSelected: (r: Row | null) => void;
   busy: boolean;
-  onReveal: (path: string) => Promise<void>;
+  actions: FileActions;
+  compact: boolean;
   searchId: string;
 };
 
 const ROW_HEIGHT = 54;
-const VISIBLE_COUNT = 35;
 const BUFFER = 5;
 
 function bytes(n: number): string {
@@ -27,7 +28,19 @@ function bytes(n: number): string {
   return `${(n / 1e9).toFixed(1)} GB`;
 }
 
-export function ResultsList({ rows, sort, ascending, setSort, setAscending, selected, setSelected, busy, onReveal, searchId }: Props) {
+export function ResultsList({ rows, sort, ascending, setSort, setAscending, selected, setSelected, busy, actions, compact, searchId }: Props) {
+  const rowHeight = compact ? 38 : ROW_HEIGHT;
+  const [menu, setMenu] = React.useState<{ file: Row; x: number; y: number } | null>(null);
+  const menuRef = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    if (!menu) return;
+    menuRef.current?.querySelector('button')?.focus();
+    const close = (e: PointerEvent) => { if (!menuRef.current?.contains(e.target as Node)) setMenu(null); };
+    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') { setMenu(null); viewportRef.current?.focus(); } };
+    window.addEventListener('pointerdown', close);
+    window.addEventListener('keydown', escape);
+    return () => { window.removeEventListener('pointerdown', close); window.removeEventListener('keydown', escape); };
+  }, [menu]);
   const sorted = React.useMemo(() => [...rows].sort((a, b) => {
     const x = a[sort as keyof Row] ?? '';
     const y = b[sort as keyof Row] ?? '';
@@ -35,14 +48,22 @@ export function ResultsList({ rows, sort, ascending, setSort, setAscending, sele
   }), [rows, sort, ascending]);
 
   const [offset, setOffset] = React.useState(0);
+  const [viewportHeight, setViewportHeight] = React.useState(1000);
   const viewportRef = React.useRef<HTMLDivElement>(null);
   React.useEffect(() => {
+    if (!viewportRef.current || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => setViewportHeight(entry.contentRect.height));
+    observer.observe(viewportRef.current);
+    return () => observer.disconnect();
+  }, []);
+  React.useEffect(() => {
     setOffset(0);
+    setMenu(null);
     if (viewportRef.current) viewportRef.current.scrollTop = 0;
-  }, [searchId]);
+  }, [searchId, compact, sort, ascending]);
 
-  const first = Math.max(0, Math.floor(offset / ROW_HEIGHT) - BUFFER);
-  const visible = sorted.slice(first, first + VISIBLE_COUNT);
+  const first = Math.max(0, Math.floor(offset / rowHeight) - BUFFER);
+  const visible = sorted.slice(first, first + Math.ceil(viewportHeight / rowHeight) + BUFFER * 2);
 
   return (
     <section className="listing">
@@ -54,7 +75,25 @@ export function ResultsList({ rows, sort, ascending, setSort, setAscending, sele
         ))}
       </div>
 
-      <div className="scroll" ref={viewportRef} onScroll={e => setOffset(e.currentTarget.scrollTop)}>
+      <div className="scroll" ref={viewportRef} tabIndex={0} aria-label="Search results"
+        onScroll={e => { setOffset(e.currentTarget.scrollTop); setMenu(null); }}
+        onKeyDown={e => {
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
+            e.preventDefault();
+            const current = sorted.findIndex(r => r.path === selected?.path);
+            const index = e.key === 'Home' ? 0 : e.key === 'End' ? sorted.length - 1 : Math.max(0, Math.min(sorted.length - 1, current + (e.key === 'ArrowDown' ? 1 : -1)));
+            if (!sorted[index]) return;
+            setSelected(sorted[index]);
+            const viewport = viewportRef.current!;
+            if (index * rowHeight < viewport.scrollTop) viewport.scrollTop = index * rowHeight;
+            else if ((index + 1) * rowHeight > viewport.scrollTop + viewport.clientHeight) viewport.scrollTop = (index + 1) * rowHeight - viewport.clientHeight;
+            setOffset(viewport.scrollTop);
+          } else if (e.key === 'Enter' && selected) { e.preventDefault(); actions.onOpen(selected.path); }
+          else if ((e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) && selected) {
+            e.preventDefault(); const rect = viewportRef.current!.getBoundingClientRect();
+            setMenu({ file: selected, x: rect.left + 24, y: rect.top + 24 });
+          }
+        }}>
         {!rows.length && (
           <div className="empty">
             <ScanSearch size={42} />
@@ -63,17 +102,20 @@ export function ResultsList({ rows, sort, ascending, setSort, setAscending, sele
           </div>
         )}
 
-        <div style={{ height: sorted.length * ROW_HEIGHT, position: 'relative' }}>
+        <div style={{ height: sorted.length * rowHeight, position: 'relative' }}>
           {visible.map((r, i) => (
             <button
               className={'row ' + (selected?.path === r.path ? 'selected' : '')}
               key={r.path}
-              style={{ position: 'absolute', top: (first + i) * ROW_HEIGHT }}
+              style={{ position: 'absolute', top: (first + i) * rowHeight, height: rowHeight }}
+              title={r.path}
+              aria-pressed={selected?.path === r.path}
               onClick={() => setSelected(r)}
-              onDoubleClick={() => onReveal(r.path)}
+              onDoubleClick={() => actions.onReveal(r.path)}
+              onContextMenu={e => { e.preventDefault(); setSelected(r); setMenu({ file: r, x: e.clientX, y: e.clientY }); }}
             >
               <div className="filename">
-                <File />
+                {r.kind === 'folder' ? <Folder /> : <File />}
                 <span><b>{r.name}</b><small>{r.path}</small></span>
               </div>
               <span>{new Date(r.modified).toLocaleDateString()}</span>
@@ -82,6 +124,12 @@ export function ResultsList({ rows, sort, ascending, setSort, setAscending, sele
           ))}
         </div>
       </div>
+      {menu && <div className="context-menu" ref={menuRef} role="dialog" aria-label="File actions"
+        style={{ left: Math.max(8, Math.min(menu.x, window.innerWidth - 248)), top: Math.max(8, Math.min(menu.y, window.innerHeight - 300)) }}
+        onClick={() => { setMenu(null); viewportRef.current?.focus(); }}
+        onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setMenu(null); }}>
+        <ResultActions file={menu.file} actions={actions} />
+      </div>}
     </section>
   );
 }

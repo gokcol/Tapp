@@ -5,11 +5,32 @@ use std::sync::{
     Arc, Mutex,
 };
 use tauri::{Emitter, Manager};
+use tauri_plugin_opener::OpenerExt;
 #[derive(Default)]
 struct Jobs(Mutex<Option<Arc<AtomicBool>>>);
 #[tauri::command]
 fn home() -> String {
     std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default()
+}
+// Accept existing absolute filesystem paths only. Do not accept URLs, commands,
+// or application arguments from the webview.
+fn validate_open_path(path: &str) -> Result<(), String> {
+    let path = std::path::Path::new(path);
+    if !path.is_absolute() {
+        return Err("Choose an absolute file or folder path".into());
+    }
+    let metadata = std::fs::metadata(path).map_err(|e| format!("Cannot open item: {e}"))?;
+    if !metadata.is_file() && !metadata.is_dir() {
+        return Err("Only files and folders can be opened".into());
+    }
+    Ok(())
+}
+#[tauri::command]
+fn open_item(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    validate_open_path(&path)?;
+    app.opener()
+        .open_path(path, None::<&str>)
+        .map_err(|e| e.to_string())
 }
 #[tauri::command]
 fn cancel(jobs: tauri::State<Jobs>) {
@@ -66,7 +87,9 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(Jobs::default())
-        .invoke_handler(tauri::generate_handler![home, search, cancel, export_csv])
+        .invoke_handler(tauri::generate_handler![
+            home, search, cancel, export_csv, open_item
+        ])
         .on_window_event(|w, e| {
             if matches!(e, tauri::WindowEvent::Destroyed) {
                 if let Some(c) = w.state::<Jobs>().0.lock().unwrap().as_ref() {
@@ -76,4 +99,20 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("Unable to start Tapp Find");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_open_path;
+    #[test]
+    fn opening_requires_an_existing_absolute_file_or_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notes with spaces.txt");
+        std::fs::write(&file, "fixture").unwrap();
+        assert!(validate_open_path(file.to_str().unwrap()).is_ok());
+        assert!(validate_open_path(dir.path().to_str().unwrap()).is_ok());
+        assert!(validate_open_path(dir.path().join("missing").to_str().unwrap()).is_err());
+        assert!(validate_open_path("relative.txt").is_err());
+        assert!(validate_open_path("https://example.com").is_err());
+    }
 }

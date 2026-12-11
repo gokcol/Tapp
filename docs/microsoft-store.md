@@ -7,8 +7,8 @@ Tapp Find uses the same unsigned MSIX submission approach as 7TXT and Bediz. Mic
 - Identity: OrhanGkl.CalicoSleuth
 - Publisher: CN=A9F0208B-CC43-472D-AE82-9FE4556DC935
 - Publisher display name: Orhan Gökçöl
-- Application version: 0.1.4
-- Store package version: 1.0.4.0 (independent four-part version with nonzero major and zero revision)
+- Application version being prepared: 1.0.0
+- Store package version being prepared: 1.1.0.0 (independent four-part version, advancing beyond 1.0.4.0)
 - Target: Windows 11 x64, using its system Evergreen WebView2 runtime
 - Capability: runFullTrust, required for the native desktop filesystem search and Windows Search integration
 - Privacy URL: https://github.com/gokcol/Tapp/blob/main/PRIVACY.md
@@ -18,7 +18,11 @@ The package uses standard MSIX virtualization. Store and direct-download install
 
 Tapp Find was reserved for this existing product on 22 November 2026. The package identity and Store ID are retained from Calico Sleuth. Version 0.1.3 uses the new display name, listing text, and Windows screenshots.
 
-## Submission status — 7 December 2026
+## Version 1.0 preparation — 11 December 2026
+
+Version 1.0 packages and updated native Windows tests are being prepared. This does not imply that 1.0 has been submitted or certified. The last verified submission state is recorded below.
+
+## Last verified submission status — 7 December 2026
 
 Submission 2 (`1152921505702619552`) was submitted on 7 December 2026 with Tapp Find 0.1.4 (MSIX 1.0.4.0) and is **In certification**, with pre-processing underway. The previous submission is published in Microsoft Store and remains available during review. All required sections are complete. Existing free, public, worldwide availability and Everyone / 3+ ratings are retained, with automatic publication after certification. The listing includes updated release notes and two screenshots captured from the installed Windows package.
 
@@ -50,7 +54,7 @@ Common search phrases are supported in English, German, French, Spanish, and Tur
 
 Your files and searches stay on your device. No account, advertising, analytics, or subscription is required.
 
-Version 0.1.4 is an early release. "File & Content Search" is our product subtitle; searching inside documents is planned and is not available yet. Current searches use file names and metadata. Natural-language support covers common patterns, not arbitrary sentences. Results are capped at 50,000 and index-only coverage may be incomplete.
+Version 1.0 adds favorite folders, recent folders, compact rows, result filtering, and file actions. "File & Content Search" is our product subtitle; searching inside documents is planned and is not available yet. Current searches use file names and metadata. Natural-language support covers common patterns, not arbitrary sentences. Results are capped at 50,000 and index-only coverage may be incomplete.
 
 ## Certification notes
 

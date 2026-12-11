@@ -43,7 +43,7 @@ export function SearchBar({
           value={text}
           onChange={e => { setText(e.target.value); }}
           onKeyDown={e => { if (e.key === 'Enter') onInterpret(); }}
-          placeholder='PDF files modified last month, or a filename'
+          aria-label="Search query" placeholder='PDF files modified last month, or a filename'
         />
         <button onClick={onInterpret}>Interpret</button>
         <button className="primary" disabled={!ready || busy} onClick={onStart}>Search</button>

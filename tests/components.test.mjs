@@ -13,7 +13,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const { createElement, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const calls = [];
-let receiveUpdate, revealError;
+let receiveUpdate, revealError, chosenFolders, dialogError;
 const { AppLayout } = loadComponents(fileURLToPath(new URL('../src/components/AppLayout.tsx', import.meta.url)), {
   '@tauri-apps/api/core': { invoke: async (command, args) => {
     calls.push({ command, args });
@@ -23,7 +23,7 @@ const { AppLayout } = loadComponents(fileURLToPath(new URL('../src/components/Ap
     receiveUpdate = listener;
     return () => { receiveUpdate = undefined; };
   } },
-  '@tauri-apps/plugin-dialog': { open: async () => ['/sample'], save: async () => null },
+  '@tauri-apps/plugin-dialog': { open: async () => { if (dialogError) throw Error(dialogError); return chosenFolders; }, save: async () => null },
   '@tauri-apps/plugin-opener': { revealItemInDir: async path => {
     calls.push({ command: 'reveal', path });
     if (revealError) throw Error(revealError);
@@ -40,7 +40,111 @@ beforeEach(async () => {
   localStorage.clear();
   calls.length = 0;
   revealError = undefined;
+  chosenFolders = ['/sample'];
+  dialogError = undefined;
   await mount();
+});
+
+test('search folders can be replaced, extended, removed and restored after restart', async () => {
+  chosenFolders = ['/projects/one'];
+  await click(button('Choose folder…'));
+  chosenFolders = ['/projects/two', '/projects/one'];
+  await click(button('Add another folder…'));
+  await click(button('Search'));
+  assert.deepEqual(lastSearch().query.roots, ['/projects/one', '/projects/two']);
+  await results([]);
+  await click(container.querySelector('[aria-label="Remove search folder /projects/one"]'));
+  await act(async () => root.unmount()); container.remove(); await mount();
+  await click(button('Search'));
+  assert.deepEqual(lastSearch().query.roots, ['/projects/two']);
+});
+
+test('favorites stop at ten, deduplicate Windows paths, persist and choose a search root', async () => {
+  for (let i = 0; i < 10; i++) {
+    chosenFolders = `C:\\Projects\\Folder${i}`;
+    await click(button('Add favorite…'));
+  }
+  assert.equal(JSON.parse(localStorage.getItem('myfind-favorites')).length, 10);
+  assert.equal(button('Add favorite…').disabled, true);
+  await click([...container.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === 'Remove favorite C:\\Projects\\Folder9'));
+  chosenFolders = 'c:\\projects\\folder0\\';
+  await click(button('Add favorite…'));
+  assert.equal(JSON.parse(localStorage.getItem('myfind-favorites')).length, 9);
+  await act(async () => root.unmount()); container.remove(); await mount();
+  await click(button('Folder2'));
+  await click(button('Search'));
+  assert.deepEqual(lastSearch().query.roots, ['C:\\Projects\\Folder2']);
+});
+
+test('recent folders are unique, newest first, limited to ten and clearable', async () => {
+  for (let i = 0; i < 12; i++) {
+    chosenFolders = [`/recent/${i}`]; await click(button('Choose folder…'));
+  }
+  chosenFolders = ['/recent/5']; await click(button('Choose folder…'));
+  const recent = JSON.parse(localStorage.getItem('myfind-recent'));
+  assert.equal(recent.length, 10);
+  assert.equal(recent[0], '/recent/5');
+  assert.equal(new Set(recent).size, 10);
+  await click(button('Clear'));
+  assert.deepEqual(JSON.parse(localStorage.getItem('myfind-recent')), []);
+});
+
+test('cancelled and failed folder dialogs preserve the current search location', async () => {
+  chosenFolders = null; await click(button('Choose folder…'));
+  dialogError = 'Folder picker unavailable'; await click(button('Choose folder…'));
+  assert.match(container.querySelector('footer').textContent, /Folder picker unavailable/);
+  await click(button('Search'));
+  assert.deepEqual(lastSearch().query.roots, ['/sample']);
+});
+
+test('invalid persisted folder data falls back without breaking startup', async () => {
+  await act(async () => root.unmount()); container.remove();
+  localStorage.setItem('myfind-roots', '{');
+  localStorage.setItem('myfind-favorites', '{"invalid":true}');
+  localStorage.setItem('myfind-recent', '[null,42,""]');
+  await mount(); await click(button('Search'));
+  assert.deepEqual(lastSearch().query.roots, ['/sample']);
+});
+
+test('result actions open, copy, favorite a containing folder and change scope', async () => {
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => calls.push({ command: 'copy', text }) } });
+  await click(button('Search')); await results([makeRow(1)]);
+  await click(container.querySelector('.row'));
+  await click(button('Open')); assert.equal(calls.at(-1).command, 'open_item');
+  assert.equal(calls.at(-1).args.path, '/sample/file-1.pdf');
+  await click(button('Copy name')); assert.equal(calls.at(-1).text, 'file-001.pdf');
+  await click(button('Copy path')); assert.equal(calls.at(-1).text, '/sample/file-1.pdf');
+  await click(button('Favorite folder'));
+  assert.deepEqual(JSON.parse(localStorage.getItem('myfind-favorites')), ['/sample']);
+  await click(button('Use as search folder'));
+  assert.deepEqual(JSON.parse(localStorage.getItem('myfind-roots')), ['/sample']);
+});
+
+test('result filtering, density, keyboard navigation and context actions work together', async () => {
+  await click(button('Search')); await results([makeRow(1), makeRow(2)]);
+  await change(container.querySelector('[aria-label="Filter results"]'), 'file-2');
+  assert.equal(container.querySelectorAll('.row').length, 1);
+  await click(container.querySelector('[aria-label="Compact rows"]'));
+  assert.equal(container.querySelector('.row').style.height, '38px');
+  const viewport = container.querySelector('.scroll');
+  await act(async () => viewport.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })));
+  assert.match(container.querySelector('.details h3').textContent, /002/);
+  await act(async () => viewport.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+  assert.equal(calls.at(-1).args.path, '/sample/file-2.pdf');
+  await click(container.querySelector('[aria-label="Show details"]'));
+  const row = container.querySelector('.row');
+  await act(async () => row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 900, clientY: 700 })));
+  assert.ok(container.querySelector('[aria-label="File actions"]'));
+  await click(button('Remove from results'));
+  assert.equal(container.querySelectorAll('.row').length, 0);
+  await change(container.querySelector('[aria-label="Filter results"]'), '');
+  assert.equal(container.querySelectorAll('.row').length, 1);
+});
+
+test('fast searches report indexed coverage after changing search mode', async () => {
+  await change(container.querySelector('[aria-label="Search mode"]'), 'fast');
+  await click(button('Search')); await results([]);
+  assert.match(container.querySelector('footer').textContent, /Indexed coverage only/);
 });
 afterEach(async () => {
   await act(async () => root.unmount());

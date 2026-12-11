@@ -1,8 +1,8 @@
-# Tapp Find 0.1.4
+# Tapp Find 1.0
 
 **File & Content Search**
 
-Formerly MyFind and Calico Sleuth. Version 0.1.4 improves the component structure and preserves the search, language-pack, date-filter, and file-details workflows. The calico cat icon and subtitle are unchanged. Content search is planned; the current app searches file names and metadata.
+Formerly MyFind and Calico Sleuth. Version 1.0 adds a polished folder workspace, favorites, recent folders, and useful file actions. The calico cat icon and subtitle are unchanged. Content search is planned; the current app searches file names and metadata.
 
 A local desktop file finder for macOS, Windows, and Linux. Built with Rust, Tauri 2, React, and TypeScript.
 
@@ -16,7 +16,9 @@ Choose one or more folders, enter a filename or a supported natural-language req
 
 macOS queries Spotlight using `mdfind`; Windows queries Windows Search through the built-in PowerShell/OLE DB provider. Index queries have a 30-second timeout. Linux currently supports the scanner; Hybrid falls back with an explanatory message. Symlinks are returned but never followed. Searches respect OS access permissions. Enable Full Disk Access yourself in macOS settings if you want protected locations to be searchable.
 
-Results stream into a virtualized list. Select a file for metadata, reveal it in your file manager, copy its path, or export results as CSV. Double-click reveals a file. Save reusable searches locally. No accounts, telemetry, or cloud service.
+Choose a start folder with **Choose folder…**, or add several locations with **Add another folder…**. The app remembers your selection. Star up to 10 favorite folders, choose them individually or together, and return to your last 10 locations from **Recent folders**. Folder shortcuts change the scope; click **Search** to run it. Unavailable folders are reported when searching.
+
+Results stream into a virtualized list. Select a file for metadata, reveal it in your file manager, copy its path, or export results as CSV. Double-click reveals a file. Right-click a result for Open, reveal, copy path/name, use or favorite its folder, or remove it from the current result list. Removing a result does not alter the file. Arrow keys select results; Enter opens the selection and Shift+F10 opens its actions. Filter results by path/name, toggle compact rows, and show or hide details. Save reusable searches locally. No accounts, telemetry, or cloud service.
 
 ## Natural language
 
@@ -38,9 +40,9 @@ npm run tauri build
 
 GitHub Actions builds Windows NSIS installers and Linux AppImages/deb packages. Mac release builds are Developer ID signed and notarized locally without exporting signing credentials.
 
-## 0.1 boundaries
+## Current boundaries
 
-This is a first usable release, not full Find Any File feature parity. It does not yet support content search, nested Boolean groups, Finder tags/comments, Windows ACL/attribute filters, previews, native drag-out, or a persistent Tapp Find index. Hidden exclusion covers dot-prefixed paths; Windows hidden/system flags are not yet handled. Case-insensitive matching uses Unicode lowercase, not locale-specific Turkish casing. Creation/access times may be unavailable or filesystem-dependent. Directory size is its own metadata size, not recursive contents. Results are capped at 50,000 and the status reports the cap. Windows binaries are unsigned; Linux packages are built in CI. Saved searches retain locations and rules; search options are session settings.
+Version 1.0 covers common file-finding workflows, rather than every Find Any File feature. File deletion, renaming, Open With, and Quick Look are not included. It does not yet support content search, nested Boolean groups, Finder tags/comments, Windows ACL/attribute filters, previews, native drag-out, or a persistent Tapp Find index. Hidden exclusion covers dot-prefixed paths; Windows hidden/system flags are not yet handled. Case-insensitive matching uses Unicode lowercase, not locale-specific Turkish casing. Creation/access times may be unavailable or filesystem-dependent. Directory size is its own metadata size, not recursive contents. Results are capped at 50,000 and the status reports the cap. Windows binaries are unsigned; Linux packages are built in CI. Saved searches retain locations and rules; search options are session settings.
 
 ## Contributing
 

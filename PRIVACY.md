@@ -1,14 +1,14 @@
 # Tapp Find privacy policy
 
-Effective date: 22 November 2026
+Effective date: 11 December 2026
 
 Tapp Find (formerly MyFind and Calico Sleuth) is a local file-search application developed by Orhan Gökçöl.
 
 ## Files and searches
 
-The app reads file names, paths, sizes, types, and timestamps in locations you select. It can query the operating system's local search index. Search results are processed on your computer and are not sent to the developer. Version 0.1.4 does not search document contents.
+The app reads file names, paths, sizes, types, and timestamps in locations you select. It can query the operating system's local search index. Search results are processed on your computer and are not sent to the developer. Version 1.0 does not search document contents.
 
-Saved searches, selected paths in those searches, and imported language packs are stored locally. You can remove saved searches in the app. CSV exports are written only to the destination you choose and may contain file names and paths; you control whether to share them.
+Saved searches, selected search folders, up to 10 favorite folders, up to 10 recent folders, display density, and imported language packs are stored locally. You can remove saved searches and favorites, and clear recent folders in the app. Opening a result uses your operating system’s default application. Copy actions place the chosen name or path on the system clipboard. CSV exports are written only to the destination you choose and may contain file names and paths; you control whether to share them.
 
 ## Accounts and data collection
 

@@ -3,20 +3,28 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
-import { Search, Folder, Plus, X, Bookmark, Download } from 'lucide-react';
+import { Search, X, Bookmark, Download, List, PanelRight } from 'lucide-react';
 import { parse, packs, validatePattern } from '../parser.mjs';
 import appIcon from '../../src-tauri/icons/128x128.png';
 import { SearchBar } from './SearchBar';
 import { RuleEditor } from './RuleEditor';
 import { ResultsList } from './ResultsList';
 import { FileDetails } from './FileDetails';
+import { FolderLocations } from './FolderLocations';
+import { FileActions } from './ResultActions';
+import { readFolders, uniqueFolders, pathKey, containingFolder, FOLDER_LIMIT } from '../locations.mjs';
 
 type Rule = { field: string; op: string; value: string };
 type Row = { name: string; path: string; extension: string; kind: string; size: number; modified: number; created: number | null; accessed: number | null };
 type Saved = { name: string; roots: string[]; rules: Rule[] };
 
 export function AppLayout() {
-  const [roots, setRoots] = useState<string[]>([]);
+  const [roots, setRoots] = useState<string[]>(() => readFolders('myfind-roots', Infinity));
+  const [favorites, setFavorites] = useState<string[]>(() => readFolders('myfind-favorites'));
+  const [recent, setRecent] = useState<string[]>(() => readFolders('myfind-recent'));
+  const [filter, setFilter] = useState('');
+  const [compact, setCompact] = useState(() => localStorage.getItem('myfind-compact') === 'true');
+  const [showDetails, setShowDetails] = useState(true);
   const [text, setText] = useState('');
   const [rules, setRules] = useState<Rule[]>([]);
   const [language, setLanguage] = useState('en');
@@ -39,12 +47,14 @@ export function AppLayout() {
   const [ready, setReady] = useState(false);
 
   const jobRef = useRef('');
+  const jobModeRef = useRef(mode);
   const inputRef = useRef<HTMLInputElement>(null);
   const allRowsRef = useRef<Row[]>([]);
 
   // Initialize: set home directory as default root
   useEffect(() => {
-    invoke<string>('home').then(h => setRoots([h]));
+    invoke<string>('home').then(h => setRoots(current => current.length ? current : h ? [h] : []))
+      .catch(e => setStatus(String(e)));
 
     let dispose: (() => void) | undefined;
     let active = true;
@@ -64,10 +74,11 @@ export function AppLayout() {
           ` · ${e.skipped} inaccessible entries` +
           (e.limited ? ' · 50,000 result limit reached' : '') +
           (e.warnings.length ? ' · ' + e.warnings.join(' ') : '') +
-          (mode === 'fast' ? ' · Indexed coverage only' : '')
+          (jobModeRef.current === 'fast' ? ' · Indexed coverage only' : '')
         );
       }
-    }).then(f => { if (active) { dispose = f; setReady(true); } else f(); });
+    }).then(f => { if (active) { dispose = f; setReady(true); } else f(); })
+      .catch(e => setStatus(String(e)));
 
     return () => { active = false; dispose?.(); };
   }, []);
@@ -86,6 +97,8 @@ export function AppLayout() {
 
   // Handlers
   const startSearch = async () => {
+    if (busy || !ready) return;
+    if (!roots.length) { setStatus('Choose at least one search folder.'); return; }
     let activeRules = rules;
     if (!advanced && text.trim()) {
       const p = parse(text, language, new Date(), custom);
@@ -98,6 +111,8 @@ export function AppLayout() {
     allRowsRef.current = [];
     setRows([]);
     setSelected(null);
+    setFilter('');
+    jobModeRef.current = mode;
     jobRef.current = crypto.randomUUID();
     setStatus('Starting search…');
 
@@ -106,6 +121,7 @@ export function AppLayout() {
         id: jobRef.current,
         query: { roots, rules: activeRules, mode, any, hidden, packages, case_sensitive: sensitive, max_depth: depth },
       });
+      rememberFolders(roots);
     } catch (e) {
       setStatus(String(e));
       setBusy(false);
@@ -116,14 +132,39 @@ export function AppLayout() {
     try { await invoke('cancel'); } catch (e) { setStatus(String(e)); }
   };
 
-  const chooseLocation = async () => {
-    const p = await open({ directory: true, multiple: true });
-    if (p) setRoots(Array.isArray(p) ? p : [p]);
+  const persist = (key: string, value: unknown) => {
+    try { localStorage.setItem(key, JSON.stringify(value)); }
+    catch { setStatus('Your changes work for this session, but could not be saved.'); }
   };
-
-  const addLocation = async () => {
-    const p = await open({ directory: true, multiple: true });
-    if (p) setRoots([...new Set([...roots, ...(Array.isArray(p) ? p : [p])])]);
+  const rememberFolders = (paths: string[]) => {
+    const next = uniqueFolders([...paths, ...recent], FOLDER_LIMIT);
+    setRecent(next); persist('myfind-recent', next);
+  };
+  const selectFolders = (paths: string[]) => {
+    const next = uniqueFolders(paths);
+    if (!next.length) return;
+    setRoots(next); persist('myfind-roots', next);
+    rememberFolders(next);
+  };
+  const pickFolders = async (append = false) => {
+    try {
+      const paths = await open({ directory: true, multiple: true, defaultPath: roots[0], title: 'Choose search folders' });
+      if (paths) selectFolders([...(append ? roots : []), ...(Array.isArray(paths) ? paths : [paths])]);
+    } catch (e) { setStatus(String(e)); }
+  };
+  const chooseLocation = () => pickFolders();
+  const addLocation = () => pickFolders(true);
+  const toggleFavorite = (path: string) => {
+    const exists = favorites.some(p => pathKey(p) === pathKey(path));
+    if (!exists && favorites.length >= FOLDER_LIMIT) { setStatus('You can keep up to 10 favorite folders. Remove one to add another.'); return; }
+    const next = exists ? favorites.filter(p => pathKey(p) !== pathKey(path)) : [...favorites, path];
+    setFavorites(next); persist('myfind-favorites', next);
+  };
+  const addFavorite = async () => {
+    try {
+      const path = await open({ directory: true, multiple: false, defaultPath: roots[0], title: 'Add a favorite folder' });
+      if (typeof path === 'string' && !favorites.some(p => pathKey(p) === pathKey(path))) toggleFavorite(path);
+    } catch (e) { setStatus(String(e)); }
   };
 
   const interpret = () => {
@@ -174,14 +215,31 @@ export function AppLayout() {
   const revealFile = async (path: string) => {
     try { await revealItemInDir(path); } catch (e) { setStatus(String(e)); }
   };
+  const actions: FileActions = {
+    onOpen: async path => { try { await invoke('open_item', { path }); } catch (e) { setStatus(String(e)); } },
+    onReveal: revealFile,
+    onCopy: async text => { try { await navigator.clipboard.writeText(text); setStatus('Copied to clipboard'); } catch (e) { setStatus(String(e)); } },
+    onUseFolder: file => { selectFolders([file.kind === 'folder' ? file.path : containingFolder(file.path)]); inputRef.current?.focus(); },
+    onFavoriteFolder: file => {
+      const path = file.kind === 'folder' ? file.path : containingFolder(file.path);
+      if (favorites.some(p => pathKey(p) === pathKey(path))) setStatus('This folder is already a favorite.');
+      else toggleFavorite(path);
+    },
+    onRemove: file => { allRowsRef.current = allRowsRef.current.filter(r => r.path !== file.path); setRows([...allRowsRef.current]); setSelected(null); },
+    revealLabel: /Mac/.test(navigator.platform) ? 'Reveal in Finder' : /Win/.test(navigator.platform) ? 'Show in Explorer' : 'Reveal in folder',
+  };
+  const filteredRows = React.useMemo(() => {
+    const term = filter.toLocaleLowerCase();
+    return term ? rows.filter(r => r.path.toLocaleLowerCase().includes(term)) : rows;
+  }, [rows, filter]);
 
   return (
-    <div className="app">
+    <div className={'app' + (compact ? ' compact' : '')}>
       {/* Sidebar */}
       <aside>
         <div className="brand">
           <img src={appIcon} alt="Searching calico cat" />
-          <div className="brand-name">Tapp Find<small>0.1.4</small></div>
+          <div className="brand-name">Tapp Find<small>1.0</small></div>
           <div className="brand-subtitle">File &amp; Content Search</div>
         </div>
 
@@ -189,25 +247,16 @@ export function AppLayout() {
           <Search /> Search files
         </button>
 
-        <label>LOCATIONS</label>
-        {roots.map(p => (
-          <div className="location" key={p}>
-            <button title={p} onClick={chooseLocation}>
-              <Folder /> {p.split(/[\\/]/).filter(Boolean).at(-1) || p}
-            </button>
-            {roots.length > 1 && (
-              <button aria-label="Remove location" onClick={() => setRoots(roots.filter(r => r !== p))}>
-                <X />
-              </button>
-            )}
-          </div>
-        ))}
-        <button onClick={addLocation}><Plus /> Add location</button>
+        <FolderLocations roots={roots} favorites={favorites} recent={recent}
+          onChoose={chooseLocation} onAdd={addLocation} onAddFavorite={addFavorite}
+          onSelect={selectFolders} onFavorite={toggleFavorite}
+          onClearRecent={() => { setRecent([]); persist('myfind-recent', []); }}
+          onHome={() => { invoke<string>('home').then(h => selectFolders([h])).catch(e => setStatus(String(e))); }} />
 
         <label>SAVED SEARCHES</label>
         {saved.map((s, i) => (
           <div className="location" key={i}>
-            <button onClick={() => { setRoots(s.roots); setRules(s.rules); setText(s.name); setAdvanced(true); }}>
+            <button onClick={() => { selectFolders(s.roots); setRules(s.rules); setText(s.name); setAdvanced(true); }}>
               <Bookmark /> {s.name}
             </button>
             <button aria-label="Remove saved search" onClick={() => {
@@ -253,20 +302,23 @@ export function AppLayout() {
         </SearchBar>
 
         <div className="resultsbar">
-          <strong>{rows.length.toLocaleString()} results</strong>
+          <strong>{filter ? `${filteredRows.length.toLocaleString()} of ` : ''}{rows.length.toLocaleString()} results</strong>
+          <input className="result-filter" aria-label="Filter results" placeholder="Filter results…" value={filter} onChange={e => { setFilter(e.target.value); setSelected(null); }} />
           <span />
+          <button aria-label="Compact rows" title="Compact rows" aria-pressed={compact} onClick={() => { setCompact(!compact); persist('myfind-compact', !compact); }}><List /></button>
+          <button aria-label="Show details" title="Show details" aria-pressed={showDetails} onClick={() => setShowDetails(!showDetails)}><PanelRight /></button>
           <button onClick={saveSearch}><Bookmark /> Save search</button>
           <button disabled={!rows.length} onClick={exportResults}><Download /> Export</button>
         </div>
 
         <div className="results">
           <ResultsList
-            rows={rows} sort={sort} ascending={ascending} setSort={setSort} setAscending={setAscending}
+            rows={filteredRows} sort={sort} ascending={ascending} setSort={setSort} setAscending={setAscending}
             selected={selected} setSelected={setSelected} busy={busy}
-            onReveal={revealFile} searchId={jobRef.current}
+            actions={actions} compact={compact} searchId={jobRef.current + filter}
           />
 
-          {selected && <FileDetails file={selected} onClose={() => setSelected(null)} onReveal={revealFile} onError={setStatus} />}
+          {selected && showDetails && <FileDetails file={selected} onClose={() => setSelected(null)} actions={actions} />}
         </div>
 
         <footer role="status">{status}</footer>
