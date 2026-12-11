@@ -7,8 +7,8 @@ Tapp Find uses the same unsigned MSIX submission approach as 7TXT and Bediz. Mic
 - Identity: OrhanGkl.CalicoSleuth
 - Publisher: CN=A9F0208B-CC43-472D-AE82-9FE4556DC935
 - Publisher display name: Orhan Gökçöl
-- Next application version (package verified): 1.0.0
-- Next Store package version (package verified): 1.1.0.0 (independent four-part version, advancing beyond 1.0.4.0)
+- Submitted application version: 1.0.0
+- Submitted Store package version: 1.1.0.0 (independent four-part version, advancing beyond 1.0.4.0)
 - Target: Windows 11 x64, using its system Evergreen WebView2 runtime
 - Capability: runFullTrust, required for the native desktop filesystem search and Windows Search integration
 - Privacy URL: https://github.com/gokcol/Tapp/blob/main/PRIVACY.md
@@ -18,13 +18,13 @@ The package uses standard MSIX virtualization. Store and direct-download install
 
 Tapp Find was reserved for this existing product on 22 November 2026. The package identity and Store ID are retained from Calico Sleuth. Version 0.1.3 uses the new display name, listing text, and Windows screenshots.
 
-## Version 1.0 preparation — 11 December 2026
+## Version 1.0 submission — 11 December 2026
 
-Version 1.0.0 (MSIX 1.1.0.0) was built and validated at commit `9fba3abbd76b201a99136bad069772e5da1d9ca8`. [Windows/Linux CI](https://github.com/gokcol/Tapp/actions/runs/48769373031) passed, including packaged Windows activation, favorites, recent folders, filtering, compact rows, opening folders, and context-menu checks. WACK reported overall PASS; its optional blocked-executable flag remains documented in the certification notes. The [GitHub 1.0 release](https://github.com/gokcol/Tapp/releases/tag/v1.0.0) is independent of Store publication. This package has not yet been submitted to Partner Center. The last verified Store submission state is recorded below.
+Version 1.0.0 (MSIX 1.1.0.0) was built and validated at commit `9fba3abbd76b201a99136bad069772e5da1d9ca8`. [Windows/Linux CI](https://github.com/gokcol/Tapp/actions/runs/48769373031) passed, including packaged Windows activation, favorites, recent folders, filtering, compact rows, opening folders, and context-menu checks. WACK reported overall PASS; its optional blocked-executable flag remains documented in the certification notes. The [GitHub 1.0 release](https://github.com/gokcol/Tapp/releases/tag/v1.0.0) is independent of Store publication. Submission 3 (`1152921505702678275`) was submitted on 11 December 2026. Partner Center confirms **Update in certification**, with **Pre-processing** in progress. It will publish automatically after certification. The package is validated, the English description and release notes are updated, three Windows screenshots are saved, and the capability justification and reviewer testing instructions describe the new workflows. Existing pricing, availability, age ratings, icon, subtitle, and package identity are retained.
 
-## Last verified submission status — 7 December 2026
+## Previous release
 
-Submission 2 (`1152921505702619552`) was submitted on 7 December 2026 with Tapp Find 0.1.4 (MSIX 1.0.4.0) and is **In certification**, with pre-processing underway. The previous submission is published in Microsoft Store and remains available during review. All required sections are complete. Existing free, public, worldwide availability and Everyone / 3+ ratings are retained, with automatic publication after certification. The listing includes updated release notes and two screenshots captured from the installed Windows package.
+Submission 2 (`1152921505702619552`), Tapp Find 0.1.4 (MSIX 1.0.4.0), was confirmed published in Microsoft Store before starting submission 3 on 11 December 2026. It remains the live version while Microsoft reviews v1.0.
 
 - [Partner Center submission](https://partner.microsoft.com/en-us/dashboard/products/9P6GJDKZ9FDM/overview)
 - [Public Store listing, available after publishing](https://apps.microsoft.com/detail/9P6GJDKZ9FDM)
@@ -32,7 +32,7 @@ Submission 2 (`1152921505702619552`) was submitted on 7 December 2026 with Tapp 
 - Verified release commit: `34cac5ac7436bfac747fd4b7a8993a7950a24e99`
 - [Windows and Linux verification](https://github.com/gokcol/Tapp/actions/runs/47740601901)
 
-The packaged-app tests passed installation, activation, metadata search, common-language rule interpretation, Unicode filenames, CSV formula escaping, and uninstall. Windows Search was unavailable on the hosted runner; the test verified graceful completion with that warning, not indexed-result coverage. WACK reported an overall PASS, with an optional blocked-executable scan flag for process-launch references. The PowerShell index query and full-trust desktop operations are explained in the certification notes and capability justification. Microsoft's final certification remains pending.
+The packaged-app tests passed installation, activation, metadata search, common-language rule interpretation, Unicode filenames, CSV formula escaping, and uninstall. Windows Search was unavailable on the hosted runner; the test verified graceful completion with that warning, not indexed-result coverage. WACK reported an overall PASS, with an optional blocked-executable scan flag for process-launch references. The PowerShell index query and full-trust desktop operations are explained in the certification notes and capability justification. Those checks applied to the previous release. Version 1.0 has its own passing build and certification submission recorded above.
 
 ## Listing copy
 

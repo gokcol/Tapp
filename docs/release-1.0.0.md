@@ -36,4 +36,4 @@ App version: **1.0.0**. Microsoft Store package version: **1.1.0.0**, advancing 
 - Linux x64: AppImage and Debian package.
 - SHA256SUMS.txt: checksums for all four downloads.
 
-The Microsoft Store package (1.1.0.0) has been built and validated; this GitHub release does not mean that the Store update has been submitted or approved.
+Microsoft Store submission 3, package 1.1.0.0, was submitted on 11 December 2026 and is in certification. It will publish automatically after approval; the previous Store version remains available during review.
