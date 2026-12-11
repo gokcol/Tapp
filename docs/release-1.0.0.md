@@ -26,4 +26,14 @@ App version: **1.0.0**. Microsoft Store package version: **1.1.0.0**, advancing 
 
 ## Validation
 
-27 JavaScript tests cover parsing, folder persistence, the ten-favorite limit, recent-folder history, Unix/Windows paths, result actions, filtering, density, keyboard behavior, and existing search interactions. Six Rust tests cover search behavior and validation of paths opened in the default application. Platform build and installation results will be recorded after packaging completes.
+27 JavaScript tests cover parsing, folder persistence, the ten-favorite limit, recent-folder history, Unix/Windows paths, result actions, filtering, density, keyboard behavior, and existing search interactions. Six Rust tests cover search behavior and validation of paths opened in the default application. Windows and Linux builds passed [GitHub Actions](https://github.com/gokcol/Tapp/actions/runs/48769373031) at commit `9fba3ab`. The installed Windows package passed activation, metadata search, favorites, recent folders, filtering, density, opening folders, and context-menu checks. WACK reported an overall PASS with the existing optional process-launch flag. Windows index coverage was unavailable on the hosted runner; graceful completion was verified. The Mac application is Developer ID signed, notarized, stapled, installed, and passed native folder-picker, favorites/persistence, search, Open, clipboard, context-menu, and compact-row checks.
+
+
+## Downloads
+
+- macOS Apple Silicon: signed and notarized application ZIP.
+- Windows x64: NSIS installer; Microsoft Store packaging is separate.
+- Linux x64: AppImage and Debian package.
+- SHA256SUMS.txt: checksums for all four downloads.
+
+The Microsoft Store package (1.1.0.0) has been built and validated; this GitHub release does not mean that the Store update has been submitted or approved.

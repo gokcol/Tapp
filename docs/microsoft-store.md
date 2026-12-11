@@ -7,8 +7,8 @@ Tapp Find uses the same unsigned MSIX submission approach as 7TXT and Bediz. Mic
 - Identity: OrhanGkl.CalicoSleuth
 - Publisher: CN=A9F0208B-CC43-472D-AE82-9FE4556DC935
 - Publisher display name: Orhan Gökçöl
-- Application version being prepared: 1.0.0
-- Store package version being prepared: 1.1.0.0 (independent four-part version, advancing beyond 1.0.4.0)
+- Next application version (package verified): 1.0.0
+- Next Store package version (package verified): 1.1.0.0 (independent four-part version, advancing beyond 1.0.4.0)
 - Target: Windows 11 x64, using its system Evergreen WebView2 runtime
 - Capability: runFullTrust, required for the native desktop filesystem search and Windows Search integration
 - Privacy URL: https://github.com/gokcol/Tapp/blob/main/PRIVACY.md
@@ -20,7 +20,7 @@ Tapp Find was reserved for this existing product on 22 November 2026. The packag
 
 ## Version 1.0 preparation — 11 December 2026
 
-Version 1.0 packages and updated native Windows tests are being prepared. This does not imply that 1.0 has been submitted or certified. The last verified submission state is recorded below.
+Version 1.0.0 (MSIX 1.1.0.0) was built and validated at commit `9fba3abbd76b201a99136bad069772e5da1d9ca8`. [Windows/Linux CI](https://github.com/gokcol/Tapp/actions/runs/48769373031) passed, including packaged Windows activation, favorites, recent folders, filtering, compact rows, opening folders, and context-menu checks. WACK reported overall PASS; its optional blocked-executable flag remains documented in the certification notes. The [GitHub 1.0 release](https://github.com/gokcol/Tapp/releases/tag/v1.0.0) is independent of Store publication. This package has not yet been submitted to Partner Center. The last verified Store submission state is recorded below.
 
 ## Last verified submission status — 7 December 2026
 
