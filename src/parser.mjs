@@ -22,5 +22,5 @@ export function parse(text,language='en',now=new Date(),custom={}){
  if(from){rules.push({field,op:'after',value:String(from.getTime()-1)},{field,op:'before',value:String(to.getTime())});recognized=true;}
  const quoted=text.match(/"([^"]+)"/);if(quoted)rules.push({field:'name',op:'contains',value:quoted[1]});
  if(!recognized&&!quoted&&text.trim())rules.push({field:'name',op:'contains',value:text.trim()});
- return {rules,notice:recognized?'Review the interpreted rules before searching. Other wording may not be understood in 0.1.':'Searching literal filename text.'};
+ return {rules,notice:recognized?'Review the interpreted rules before searching. Some wording may not be understood.':'Searching literal filename text.'};
 }

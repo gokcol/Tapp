@@ -54,7 +54,13 @@ try {
   assert.equal(await page.locator('.row').first().evaluate(el => el.getBoundingClientRect().height), 38);
   await page.getByRole('button', {name:'Compact rows', exact:true}).click();
   await page.evaluate(async path => window.__TAURI_INTERNALS__.invoke('open_item', {path}), fixture);
+  await page.getByRole('button', {name:/Annual report.pdf/}).click();
   await page.screenshot({path:join(output, '01-file-search.png')});
+  await page.locator('.row').first().click({button:'right'});
+  await page.getByRole('dialog', {name:'File actions'}).waitFor();
+  await page.screenshot({path:join(output, '03-file-actions.png')});
+  await page.keyboard.press('Escape');
+  assert.equal(await page.getByRole('dialog', {name:'File actions'}).count(), 0);
   await page.getByPlaceholder('PDF files modified last month, or a filename').fill('PDF files');
   await page.getByRole('button', {name:'Interpret', exact:true}).click();
   await page.getByRole('button', {name:'Search', exact:true}).click();
