@@ -608,6 +608,13 @@ fn desktop_formats() {
                 .unwrap_or_else(|| panic!("Unexpected {ext}"));
             assert_eq!(row["previews"][0]["location"], location, "{ext}");
             assert_eq!(row["match_count"], 1, "{ext}");
+            if i == 1 {
+                let report = discover(&q, std::slice::from_ref(row), "ask", "amber");
+                assert_eq!(
+                    report["answers"][0]["location"], location,
+                    "{ext}: {report}"
+                );
+            }
         }
         eprintln!("{done}");
         assert!(expected.is_empty(), "Missing formats {expected:?}");
@@ -889,5 +896,120 @@ fn benchmark_smart_ranking_and_related_files() {
         );
         assert!(rows.iter().any(|r| r["name"] == "0.txt"));
         assert!(rows.iter().all(|r| r["name"] != "1.txt"));
+    }
+}
+
+fn discover(
+    q: &Query,
+    rows: &[serde_json::Value],
+    operation: &str,
+    question: &str,
+) -> serde_json::Value {
+    use crate::matcher::content::discovery;
+    let result = discovery::run(
+        q.clone(),
+        serde_json::from_value(serde_json::json!(rows)).unwrap(),
+        serde_json::from_value(serde_json::json!(operation)).unwrap(),
+        question,
+        &AtomicBool::new(false),
+        |_, _| {},
+    )
+    .unwrap();
+    serde_json::to_value(result).unwrap()
+}
+
+#[test]
+fn discovery_cites_pdf_pages_and_separate_archive_members() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let path = root.join("terms.pdf");
+    pdf(&path, &["Payment terms", "Payment is due on 2027-06-14."]);
+    let mut zip = zip::ZipWriter::new(fs::File::create(root.join("archive.zip")).unwrap());
+    for (name, body) in [
+        ("notes.txt", "Payment terms".as_bytes().to_vec()),
+        ("June/terms.pdf", fs::read(path).unwrap()),
+    ] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&body).unwrap();
+    }
+    zip.finish().unwrap();
+    let q = request(root, "Payment");
+    let (rows, _) = collect(q.clone());
+    assert_eq!(rows.len(), 2);
+    let report = discover(&q, &rows, "ask", "When is payment due?");
+    let answers = report["answers"].as_array().unwrap();
+    assert_eq!(answers.len(), 2, "{report}");
+    for hit in answers {
+        let file = &rows[hit["file"].as_u64().unwrap() as usize];
+        assert_eq!(
+            hit["location"],
+            if file["extension"] == "pdf" {
+                "Page 2"
+            } else {
+                "June/terms.pdf · Page 2"
+            }
+        );
+        assert!(hit["text"].as_str().unwrap().contains("2027-06-14"));
+    }
+    let summary = discover(&q, &rows, "summary", "");
+    for doc in summary["documents"].as_array().unwrap() {
+        assert_eq!(doc["dates"][0]["text"], "2027-06-14");
+        assert!(doc["dates"][0]["location"]
+            .as_str()
+            .unwrap()
+            .ends_with("Page 2"));
+    }
+}
+
+#[test]
+#[ignore = "optimized local document exploration benchmark"]
+fn benchmark_discovery() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    for i in 0..256 {
+        let text = format!(
+            "Project {}.\nPayment is due on 2027-06-14.\n{}",
+            i / 2,
+            "The quarterly briefing for Alpine GmbH covers budget planning, travel and meetings.\n"
+                .repeat(100)
+        );
+        fs::write(root.join(format!("{i}.txt")), text).unwrap();
+    }
+    let q = request(root, "Payment");
+    let (rows, _) = collect(q.clone());
+    assert_eq!(rows.len(), 256);
+    for (op, n) in [
+        ("ask", 12),
+        ("summary", 12),
+        ("compare", 2),
+        ("duplicates", 256),
+        ("exact", 256),
+    ] {
+        let mut times = Vec::new();
+        for _ in 0..6 {
+            let start = std::time::Instant::now();
+            let report = discover(&q, &rows[..n], op, "When is payment due?");
+            times.push(start.elapsed());
+            assert_eq!(report["checked"], n);
+            assert_eq!(report["warning_count"], 0);
+            match op {
+                "ask" => assert_eq!(report["answers"].as_array().unwrap().len(), n),
+                "summary" => assert_eq!(report["documents"].as_array().unwrap().len(), n),
+                "compare" => assert!(report["comparison"].is_object()),
+                _ => assert_eq!(
+                    report["groups"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|g| g["kind"] == "exact")
+                        .count(),
+                    128
+                ),
+            }
+        }
+        times.remove(0);
+        times.sort();
+        eprintln!("{op} {n} files, ~8 KiB each · median {:?}", times[2]);
     }
 }

@@ -640,7 +640,7 @@ fn overlapping_roots(roots: &[String]) -> bool {
 
 // Recheck the original scope and visibility before reopening a displayed path.
 // Folder hits are candidates themselves, never new roots for a directory walk.
-fn result_metadata(
+pub(crate) fn result_metadata(
     q: &Query,
     path: &Path,
     matcher: &Matcher,

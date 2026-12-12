@@ -42,6 +42,16 @@ Find related documents validates source scope, visibility, file size and modific
 
 For a smaller explicit ranked result limit, a bounded heap keeps the strongest K rows. The engine sends progress while scanning and returns sorted batches on completion or cancellation. Live previews and the default 50,000-result safety ceiling keep streaming. The UI holds just one previous list for Back.
 
+## Exploring selected results
+
+The Explore dialog reuses references to visible file rows and renders 50 choices per page. The native command receives the original search scope, current resource policy, operation, optional question and selected paths with sizes and modification times. It shares the foreground job gate and cancellation token protocol with search. The worker clears search rules, checks scope, ancestor visibility and identity, and opens regular files with the same safeguards as search. No recursive scan is needed.
+
+The document reader reuses current, permitted cache entries. Local mode reports missing text. Other modes can decode directly without indexing new documents. Passages are borrowed UTF-8 slices of at most 4 KiB. They respect page, cell, line and ZIP boundaries. Citations map byte ranges back to the same locations used by previews. A sparse newline table costs at most about 16 KiB per document on 64-bit systems. The webview gets excerpts and indices into the explicit selection.
+
+- Summary retains a bounded set of candidate sentences and rewards term coverage and diversity. Date, institution and keyword recognition is heuristic. Ask ranks source passages by word coverage and question type, requiring explicit IDs and supporting evidence in the quoted text. These operations retain one decoded file at a time and use no embedding or generation model.
+- Compare keeps two decoded files. It aligns sentences in reading order using up to 2,048 sentences of lookahead per side. Large unmatched regions can be paired approximately. It counts all changes but sends at most 80 excerpt pairs. The frontend highlights changed words within these short pairs.
+- Duplicates eliminates unique sizes from byte checks and streams full SHA-256 digests through a reusable 128 KiB buffer. Similar-text checks retain at most 256 sampled word triples per document. Short texts use bounded word edit distance. Each pair in a similarity group must qualify. The displayed estimate is the weakest pair in the group. A byte-identical set supplies at most one representative for similarity. Fingerprints are discarded after each operation.
+
 ## Performance
 
 - The matcher evaluates filename and path conditions before requesting metadata when they can safely rule out a file. Mixed **any** queries still check metadata. Directories remain eligible for traversal even when their names fail a rule. Full result rows are allocated only for matches.
@@ -54,6 +64,7 @@ For a smaller explicit ranked result limit, a bounded heap keeps the strongest K
 Run from the repository root with dependencies installed. The benchmarks use synthetic data. The million-file run needs space for one million real temporary files and a database.
 
 ```sh
+cargo test --manifest-path src-tauri/Cargo.toml --locked --release benchmark_discovery -- --ignored --nocapture --test-threads=1
 cargo test --manifest-path src-tauri/Cargo.toml --locked --release benchmark_search -- --ignored --nocapture
 cargo test --manifest-path src-tauri/Cargo.toml --locked --release benchmark_catalog -- --ignored --nocapture
 TAPP_BENCH_FILES=1000000 cargo test --manifest-path src-tauri/Cargo.toml --locked --release benchmark_catalog -- --ignored --nocapture
@@ -64,7 +75,7 @@ node --expose-gc scripts/benchmark-results.mjs
 
 `benchmark_catalog` creates 1,000 empty files per folder, builds the snapshot with a 2 GiB budget and checks counts for four queries. It reports build duration, database size and the median of five release-mode searches. For peak resident memory on macOS, run `/usr/bin/time -l` on the compiled test executable with `benchmark_catalog --ignored --nocapture` to exclude the compiler. `benchmark_local_index` compares direct scanning, cache creation, repeated scans, indexed phrases and indexed expressions on the same 300 synthetic PDFs.
 
-`benchmark_search` creates 50,000 temporary files in 200 folders, checks result counts and reports the median of five Thorough searches per case. It includes event serialization and excludes fixture creation, native indexes and the webview. The React benchmark sends 500 batches of 100 shuffled results over four seconds in jsdom. It verifies sorted samples and all exported paths. Heap growth is sampled during the run. Native rendering, disk I/O and IPC are excluded from the React measurement. Compare revisions on the same machine with the same filesystem, toolchain and settings.
+`benchmark_search` creates 50,000 temporary files in 200 folders, checks result counts and reports the median of five Thorough searches per case. It includes event serialization and excludes fixture creation, native indexes and the webview. The discovery benchmark creates 256 synthetic text files in 128 duplicate pairs, each about 8 KiB. It measures the median of five runs after one warm-up, including file reads and request and response conversion. On macOS, run the compiled test executable under time -l with benchmark_discovery --ignored --nocapture --test-threads=1 for peak resident memory. The React benchmark sends 500 batches of 100 shuffled results over four seconds in jsdom. It verifies sorted samples and all exported paths. Heap growth is sampled during the run. Native rendering, disk I/O and IPC are excluded from the React measurement. Compare revisions on the same machine with the same filesystem, toolchain and settings.
 
 ## Release
 

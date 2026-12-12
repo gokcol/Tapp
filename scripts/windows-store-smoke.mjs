@@ -198,11 +198,20 @@ try {
   await page.getByRole('button',{name:'Find related documents',exact:true}).click();
   await page.getByRole('button',{name:'Back to results'}).click();
   assert.equal(await highlight.textContent(),phrase);
+  await page.getByRole('button', {name:'Explore files',exact:true}).click();
+  const explore = page.locator('dialog.explore');
+  await explore.getByRole('button', {name:'Summarize'}).click();
+  await explore.locator('.quote').filter({hasText:'amber lantern'}).first().waitFor();
+  await explore.getByRole('button', {name:'Ask',exact:true}).click();
+  await explore.getByLabel('Your question').fill('What is used for the opening scene?');
+  await explore.getByRole('button', {name:'Ask question'}).click();
+  await explore.locator('.quote').filter({hasText:'amber lantern'}).locator('.citation').filter({hasText:'Line 2'}).waitFor();
+  await explore.getByRole('button', {name:'Close',exact:true}).click();
   await indexSettings.click();
   await page.getByRole('button', {name: 'Clear entire index'}).click();
   await page.getByRole('button', {name: 'Confirm deletion for all folders'}).click();
   await page.getByText('Index cleared for all folders.', {exact:true}).waitFor();
-  await writeFile(join(output, 'native-smoke.json'), JSON.stringify({packagedActivation:true,metadataSearch:true,naturalLanguageRules:true,unicodeFileNames:true,csvFormulaEscaping:true,favorites:true,recentFolders:true,resultFilter:true,compactRows:true,openFolder:true,indexStatus,workspaceAndSidebar:true,appearanceRoundTrip:true,contentSearch:true,highlightedExcerpt:true,localIndexReuseAndClear:true,livePreview:true,localSnapshot:true,withinResults:true,expression:true,matchPaging:true,smartTopics:true,relatedDocuments:true},null,2));
+  await writeFile(join(output, 'native-smoke.json'), JSON.stringify({packagedActivation:true,metadataSearch:true,naturalLanguageRules:true,unicodeFileNames:true,csvFormulaEscaping:true,favorites:true,recentFolders:true,resultFilter:true,compactRows:true,openFolder:true,indexStatus,workspaceAndSidebar:true,appearanceRoundTrip:true,contentSearch:true,highlightedExcerpt:true,localIndexReuseAndClear:true,livePreview:true,localSnapshot:true,withinResults:true,expression:true,matchPaging:true,smartTopics:true,relatedDocuments:true,citedAnswers:true},null,2));
 } catch (error) {
   if (page) {
     await page.screenshot({path:join(output, 'failure.png')}).catch(()=>{});

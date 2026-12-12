@@ -1,8 +1,8 @@
-# Tapp Find 1.9.0
+# Tapp Find 2.0.0
 
 **File & Content Search**
 
-[Version 1.9.0](docs/release-1.9.0.md) combines multilingual keyword and semantic ranking, understands topic searches with metadata filters and finds related documents from a selected file. Smart works offline with optional model packs. Formerly MyFind and Calico Sleuth.
+[Version 2.0.0](docs/release-2.0.0.md) adds **Explore**. Ask questions about selected files, read summaries with citations, compare versions and spot duplicate files. All four tools work offline without an extra model download.
 
 A local desktop file finder for macOS, Windows, and Linux. Built with Rust, Tauri 2, React, and TypeScript.
 
@@ -29,6 +29,23 @@ Categories group files by extension. You can also match a full path, kind, size 
 Editing a rule inferred from the search text moves the criteria into explicit filters and clears the text field. Those filters stay in place when you type again. **Clear all** removes the criteria. **New search** also clears the results and keeps the selected folders.
 
 **Saved searches → Save search** stores the folders, query, rules, language, mode and search options locally, even before the first run. Select a saved search to review or refine it, then press **Enter**. Searches saved in 1.0 still open with their original rules.
+
+### Explore selected files
+
+Run a search, select a file and choose **Explore** in the results toolbar. A book icon opens the same tool in compact layouts. The list contains files from your current visible results. You can filter the list by name or path, tick additional files and switch tools without losing your selection. A filter in Explore only changes which choices you see. Check the selected count before starting.
+
+| Tool | What it does |
+| --- | --- |
+| **Summary** | Pick up to 12 documents. Each summary quotes up to four passages in reading order and suggests dates, organizations and keywords with their source locations. |
+| **Ask** | Ask a focused question such as “When is the Atlas payment due?” across up to 12 documents. The app ranks up to three passages per file and shows the strongest matches first. |
+| **Compare** | Choose two versions. Use the arrows to swap them. Read changed text side by side and review additions and removals. Counts cover the extracted text. The first 80 differences are shown, with up to 440 characters per side. |
+| **Duplicates** | Check up to 256 files for exact copies and similar wording. Turn off **Also check for similar text** to check up to 50,000 files of any format for exact copies. The app has no delete action. |
+
+Click a source to open the original file. The location identifies the page, slide, cell, paragraph, line, chapter or archive member where available. **Copy citation** copies a passage, its full file path and its location. For a ZIP entry, opening the source opens the archive.
+
+Ask uses the words in your question and common question forms in English, German, French, Spanish and Turkish. Use the language of the document. Answers are excerpts that you can check against the source. The app can miss paraphrases and answers spread over several sentences. Dates, organization names and keywords are suggestions. Compare looks at extracted text and can miss formatting changes. OCR quality affects every text tool.
+
+**Local** uses cached document text. Switch to **Hybrid** and rerun your search for a file missing from the cache. Exact checks read the original bytes of same-size files even in Local mode. Similarity estimates can reach 100% for different files. Only the **Exact copies** label indicates equal sizes and SHA-256 hashes. Review any notices for skipped or incomplete documents.
 
 ### Search document text
 

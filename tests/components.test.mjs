@@ -19,7 +19,7 @@ const calls = [];
 Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
   writeText: async text => calls.push({ command: 'copy', text }),
 } });
-let nextExcerpts;
+let nextExcerpts, nextReport, discoveryProgress;
 let receiveUpdate, revealError, chosenFolders, dialogError, locations, searchStart;
 const { AppLayout } = loadComponents(fileURLToPath(new URL('../src/components/AppLayout.tsx', import.meta.url)), {
   '@tauri-apps/api/core': { invoke: async (command, args) => {
@@ -27,12 +27,17 @@ const { AppLayout } = loadComponents(fileURLToPath(new URL('../src/components/Ap
     if (command === 'document_tools') return { languages: ['eng', 'tur'], pdf: true };
     if (command === 'model_packs') return { compact: true, precision: false };
     if (command === 'import_model') return 'precision';
+    if (command === 'discover') return nextReport;
     if (command === 'match_page') return nextExcerpts;
     if (command === 'home') return '/sample';
     if (command === 'search_locations') return locations;
     if (command === 'search') return searchStart;
   } },
   '@tauri-apps/api/event': { listen: async (_name, listener) => {
+    if (_name === 'discovery-progress') {
+      discoveryProgress = listener;
+      return () => { discoveryProgress = undefined; };
+    }
     receiveUpdate = listener;
     return () => { receiveUpdate = undefined; };
   } },
@@ -57,7 +62,7 @@ async function unmount() {
   container.remove();
 }
 beforeEach(async () => {
-  nextExcerpts = undefined;
+  nextExcerpts = nextReport = undefined;
   localStorage.clear();
   calls.length = 0;
   revealError = undefined;
@@ -1813,4 +1818,94 @@ test('offline model selection is saved separately from the index resource policy
   assert.equal(lastSearch().query.model, 'precision');
   assert.equal(lastSearch().query.policy, undefined);
   assert.equal(calls.filter(c => c.command === 'manage_index').length,0);
+});
+
+const exploreButton = name => button(name, container.querySelector('.explore'));
+const requests = () => calls.filter(c => c.command === 'discover').map(c => c.args);
+const report = parts => ({
+  answers: [], documents: [], comparison: null, groups: [], checked: 1, warning_count: 0, warnings: [], ...parts,
+});
+async function openExplore(rows, index = 0) {
+  await change(queryInput(), 'PDFs');
+  await press(queryInput(), 'Enter');
+  await results(rows);
+  await click(container.querySelectorAll('.row')[index]);
+  await click(button('Explore files'));
+}
+
+test('Explore keeps questions and citations out of saved searches and sends just selected file metadata', async () => {
+  const citation = { file: 0, text: 'Payment is due tomorrow.', location: 'Page 5' };
+  nextReport = report({ answers: [citation] });
+  await openExplore([makeRow(1), { ...makeRow(2), previews: [{ before:'',hit:'private',after:'',location:'Page 5' }] }], 1);
+  assert.equal(requests().length, 0);
+  await click(exploreButton('Ask'));
+  assert.ok(exploreButton('Ask question').disabled);
+  await change(container.querySelector('[aria-label="Your question"]'), 'What about payment?');
+  await click(exploreButton('Ask question'));
+  const [request] = requests();
+  assert.equal(request.operation, 'ask');
+  assert.equal(request.question, 'What about payment?');
+  assert.deepEqual(request.files, [{ path: makeRow(2).path, size: 12, modified: 1000 }]);
+  assert.deepEqual(request.query.rules, []);
+  assert.deepEqual(request.query.roots, ['/sample']);
+  assert.doesNotMatch(JSON.stringify(request), /private/);
+  assert.match(container.querySelector('.quote').textContent, /file-002\.pdf · Page 5/);
+  await click(exploreButton('Copy citation from file-002.pdf · Page 5'));
+  assert.equal(calls.find(c => c.command === 'copy').text, 'Payment is due tomorrow.\n/sample/file-2.pdf · Page 5');
+  await click(container.querySelector('.citation button'));
+  assert.deepEqual(calls.find(c => c.command === 'open_item').args, {path: makeRow(2).path});
+  assert.doesNotMatch(JSON.stringify(localStorage), /What about payment|Payment is due/);
+  await click(exploreButton('Close'));
+  assert.equal(searches().length, 1);
+  assert.ok(container.querySelector('.row.selected').textContent.includes('file-002'));
+});
+
+test('Explore handles missing text, ordered comparisons and exact copies without mutating results', async () => {
+  await openExplore([makeRow(1), makeRow(2), {...makeRow(3), kind:'folder'}, {...makeRow(4), kind:'symlink'}]);
+  assert.equal(container.querySelectorAll('.explore-files label').length, 2);
+  nextReport = report({ checked: 0, warnings: [[0, 'Missing text']], warning_count: 1 });
+  await click(exploreButton('Summarize'));
+  assert.match(container.querySelector('.explore-warnings').textContent, /file-001.pdf — Missing text/);
+  await click(exploreButton('Compare'));
+  assert.ok(exploreButton('Compare files').disabled);
+  await click(exploreButton('Select all (2)'));
+  await click(exploreButton('Swap versions'));
+  nextReport = report({checked: 2, comparison: { added: 0, removed: 0, changed: 1, truncated: false,
+    changes: [[{file:0,text:'Total 53 units by Friday',location:'Line 2'}, {file:1,text:'Total 85 units by Monday',location:'Line 5'}]] }});
+  await click(exploreButton('Compare files'));
+  assert.deepEqual(requests().at(-1).files.map(f => f.path), [makeRow(2).path, makeRow(1).path]);
+  assert.equal(container.querySelectorAll('.diff .quote').length, 2);
+  assert.deepEqual([...container.querySelectorAll('.diff mark')].map(e => e.textContent), ['53','Friday','85','Monday']);
+  await click(exploreButton('Duplicates'));
+  assert.ok(!container.querySelector('.diff'));
+  await click(container.querySelector('.explore-controls input[type=checkbox]'));
+  nextReport = report({checked: 2, groups: [{kind:'exact', files:[0,1], score:1}]});
+  await click(exploreButton('Find exact copies'));
+  assert.equal(requests().at(-1).operation, 'exact');
+  assert.match(container.querySelector('.copies').textContent, /Exact copies/);
+  await click(exploreButton('Close'));
+  assert.equal(container.querySelectorAll('.row').length, 4);
+});
+
+test('Explore bounds the file picker and discards late results after stopping or closing', async () => {
+  let resolve;
+  nextReport = new Promise(r => { resolve = r; });
+  await openExplore(Array.from({length:1200}, (_, i) => makeRow(i)));
+  assert.equal(container.querySelectorAll('.explore-files label').length, 50);
+  await click(exploreButton('Select first 12'));
+  await click(exploreButton('Summarize'));
+  const [request] = requests();
+  assert.equal(request.files.length, 12);
+  await act(async () => discoveryProgress({payload:[request.id, 4, 12]}));
+  assert.match(container.querySelector('.explore-output').textContent, /4 of 12/);
+  await click(exploreButton('Stop'));
+  assert.equal(calls.filter(c => c.command === 'cancel').at(-1).args.id, request.id);
+  await act(async () => resolve(report({answers:[{file:0, text:'stale', location:'line 1'}]})));
+  assert.doesNotMatch(container.textContent, /stale/);
+  nextReport = new Promise(r => { resolve = r; });
+  await click(exploreButton('Summarize'));
+  await click(exploreButton('Close'));
+  assert.equal(calls.filter(c => c.command === 'cancel').at(-1).args.id, requests().at(-1).id);
+  await act(async () => resolve(report({})));
+  assert.equal(container.querySelector('.explore'), null);
 });

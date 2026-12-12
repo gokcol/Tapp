@@ -3,12 +3,13 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
-import { ArrowLeft, Check, ListFilter, Download, List, PanelRight, Plus, Search, ShieldCheck, X } from 'lucide-react';
+import { ArrowLeft, BookOpenText, Check, ListFilter, Download, List, PanelRight, Plus, Search, ShieldCheck, X } from 'lucide-react';
 import { Brand, SavedItems, WorkspaceBar } from './WorkspaceBar';
 import { DocumentSettings } from './DocumentSettings';
 import { SearchBar } from './SearchBar';
 import { RuleEditor } from './RuleEditor';
 import { ResultsList } from './ResultsList';
+import { Explore } from './Explore';
 import { WithinResults } from './WithinResults';
 import { FileDetails } from './FileDetails';
 import { FolderLocations, type FolderControls } from './FolderLocations';
@@ -43,7 +44,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   const [appearance, setAppearance] = useState(readAppearance);
   const [showDetails, setShowDetails] = useState(true);
   const [showSidebar, setShowSidebar] = useState(() => localStorage.getItem('myfind-sidebar') === 'true');
-  const [dialog, setDialog] = useState<'search' | 'documents' | 'within' | FilterDialogState | { type: 'appearance'; value: Appearance; sidebar: boolean } | null>(null);
+  const [dialog, setDialog] = useState<'search' | 'documents' | 'within' | 'explore' | FilterDialogState | { type: 'appearance'; value: Appearance; sidebar: boolean } | null>(null);
   const preview = dialog && typeof dialog === 'object' && dialog.type === 'appearance' ? dialog : null;
   const display = preview?.value ?? appearance;
   const sidebar = preview?.sidebar ?? showSidebar;
@@ -533,6 +534,11 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
               (jobRefOptions.current.mode === 'local' && !indexed)}
             onClick={() => setDialog('within')}><ListFilter />{display.toolbar === 'labels' && <span>Search within</span>}</button>}
           <span className="spacer" />
+          <button className="explore-toggle" aria-label="Explore files" title="Summarize, ask, compare or find duplicates"
+            disabled={busy || !filteredRows.some(r => r.kind === 'file') ||
+              JSON.stringify(roots) !== JSON.stringify(jobRefOptions.current.roots) ||
+              (jobRefOptions.current.mode === 'local' && !indexed)}
+            onClick={() => setDialog('explore')}><BookOpenText />{display.toolbar === 'labels' && <span>Explore</span>}</button>
           <button className="icon-only" aria-label="Compact rows" title="Compact rows" aria-pressed={compact}
             onClick={() => saveAppearance({ ...appearance, density: compact ? 'comfortable' : 'compact' })}><List /></button>
           <button className="icon-only" aria-label="Show details" title="Show details" aria-pressed={showDetails}
@@ -565,6 +571,10 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
         </footer>
       </main>
 
+      {dialog === 'explore' && <Explore rows={filteredRows} current={selected} actions={actions}
+        query={{ ...jobRefOptions.current, rules: [], local_index: indexed,
+          ocr_language: ocrLanguage, policy: resourceOptions(performance).policy }}
+        onClose={() => setDialog(null)} />}
       {dialog === 'within' && <WithinResults count={filteredRows.length}
         local={jobRefOptions.current.mode === 'local'} onClose={() => setDialog(null)} onSearch={term => runSearch(false, term)} />}
       {dialog === 'documents' && <DocumentSettings settings={performance} roots={roots} indexed={indexed} language={ocrLanguage}

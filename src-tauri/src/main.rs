@@ -3,7 +3,7 @@ mod document;
 mod locations;
 mod matcher;
 mod search;
-use matcher::content::maintenance;
+use matcher::content::{discovery, maintenance};
 use std::io::{self, BufWriter, Write};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -102,6 +102,46 @@ async fn match_page(
     .map_err(|e| e.to_string())?
 }
 
+impl Jobs {
+    fn begin(&self, id: String) -> Arc<AtomicBool> {
+        if let Some(preview) = self.preview.lock().unwrap().take() {
+            preview.store(true, Ordering::Relaxed);
+        }
+        let flag = Arc::new(AtomicBool::new(false));
+        if let Some((_, old)) = self.current.lock().unwrap().replace((id, flag.clone())) {
+            old.store(true, Ordering::Relaxed);
+        }
+        flag
+    }
+}
+
+#[tauri::command]
+async fn discover(
+    app: tauri::AppHandle,
+    jobs: tauri::State<'_, Jobs>,
+    mut query: search::Query,
+    files: Vec<discovery::Target>,
+    operation: discovery::Operation,
+    question: String,
+    id: String,
+) -> Result<discovery::Report, String> {
+    prepare_index(&app, &mut query);
+    let flag = jobs.begin(id.clone());
+    let gate = jobs.gate.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = gate.lock().unwrap_or_else(|poison| poison.into_inner());
+        let mut last = std::time::Instant::now();
+        discovery::run(query, files, operation, &question, &flag, |done, total| {
+            if last.elapsed().as_millis() >= 100 {
+                let _ = app.emit("discovery-progress", (&id, done, total));
+                last = std::time::Instant::now();
+            }
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 async fn search(
     app: tauri::AppHandle,
@@ -109,20 +149,9 @@ async fn search(
     query: search::Query,
     id: String,
 ) -> Result<(), String> {
-    if let Some(preview) = jobs.preview.lock().unwrap().take() {
-        preview.store(true, Ordering::Relaxed);
-    }
     let mut query = query;
     prepare_index(&app, &mut query);
-    let flag = Arc::new(AtomicBool::new(false));
-    if let Some((_, old)) = jobs
-        .current
-        .lock()
-        .unwrap()
-        .replace((id.clone(), flag.clone()))
-    {
-        old.store(true, Ordering::Relaxed);
-    }
+    let flag = jobs.begin(id.clone());
     // Acquire before loading a model or allocating reader pools. A superseded
     // preview waiting here never allocates its own resources.
     let gate = jobs.gate.clone();
@@ -186,6 +215,7 @@ fn main() {
             home,
             locations::search_locations,
             search,
+            discover,
             cancel,
             export_csv,
             document_tools,

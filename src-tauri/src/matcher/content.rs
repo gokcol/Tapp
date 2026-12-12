@@ -2,6 +2,7 @@
 //! Only short original-text excerpts cross the webview boundary.
 use super::{Candidate, Fold, Matcher};
 mod archive;
+pub(crate) mod discovery;
 mod expression;
 mod extras;
 mod legacy;
@@ -706,11 +707,22 @@ impl Document {
     }
 
     fn open(path: &Path, meta: &Metadata) -> Result<(std::fs::File, Metadata), &'static str> {
-        if offline(meta) {
-            return Err("offline");
-        }
         if meta.len() > MAX_FILE as u64 {
             return Err("too large");
+        }
+        let (file, actual) = Self::open_regular(path, meta)?;
+        if actual.len() > MAX_FILE as u64 {
+            return Err("too large");
+        }
+        Ok((file, actual))
+    }
+
+    fn open_regular(
+        path: &Path,
+        meta: &Metadata,
+    ) -> Result<(std::fs::File, Metadata), &'static str> {
+        if !meta.is_file() || offline(meta) {
+            return Err("offline");
         }
         let mut options = OpenOptions::new();
         options.read(true);
@@ -728,9 +740,6 @@ impl Document {
         let actual = file.metadata().map_err(|_| "unreadable")?;
         if !actual.is_file() || offline(&actual) {
             return Err("unreadable");
-        }
-        if actual.len() > MAX_FILE as u64 {
-            return Err("too large");
         }
         Ok((file, actual))
     }
@@ -1013,15 +1022,12 @@ impl Section<'_> {
         matched.then(|| (result.match_count > 0).then(|| Box::new(result)))
     }
 
-    fn excerpt(&self, range: Range<usize>) -> Preview {
-        let prefix = &self.text[..range.start];
+    fn location(&self, offset: usize, line: impl FnOnce() -> usize) -> String {
         let loc = self.locations;
-        let location = if loc.image {
+        if loc.image {
             "Image · OCR".to_owned()
         } else if !loc.cells.is_empty() {
-            let i = loc
-                .cells
-                .partition_point(|cell| cell[0] as usize <= range.start);
+            let i = loc.cells.partition_point(|cell| cell[0] as usize <= offset);
             let [_, sheet, row, col] = loc.cells[i.saturating_sub(1)];
             format!(
                 "{} · {}{}",
@@ -1032,14 +1038,14 @@ impl Section<'_> {
                 row.saturating_add(1)
             )
         } else if loc.page_starts.is_empty() {
-            let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
+            let line = line();
             if loc.paragraphs {
                 format!("Paragraph {line}")
             } else {
                 format!("Line {line}")
             }
         } else {
-            let page = loc.page_starts.partition_point(|&i| i <= range.start);
+            let page = loc.page_starts.partition_point(|&i| i <= offset);
             let label = if loc.slides { "Slide" } else { "Page" };
             let method = if loc.ocr_pages.contains(&page) {
                 " · OCR"
@@ -1050,7 +1056,14 @@ impl Section<'_> {
                 .get(page.saturating_sub(1))
                 .cloned()
                 .unwrap_or_else(|| format!("{label} {page}{method}"))
-        };
+        }
+    }
+
+    fn excerpt(&self, range: Range<usize>) -> Preview {
+        let prefix = &self.text[..range.start];
+        let location = self.location(range.start, || {
+            prefix.bytes().filter(|&b| b == b'\n').count() + 1
+        });
         let start = prefix.char_indices().rev().nth(59).map_or(0, |(i, _)| i);
         let hit = &self.text[range.clone()];
         let end = hit.char_indices().nth(96).map_or(hit.len(), |(i, _)| i);
