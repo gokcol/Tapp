@@ -66,12 +66,17 @@ impl Policy {
             files: compile(&self.patterns)?,
         })
     }
-    pub fn configure(&self, db: &rusqlite::Connection) -> rusqlite::Result<()> {
+    // Exclusions validates the user-facing choices before a connection opens.
+    // Read the actual page size, including on databases created by older apps.
+    pub fn configure(&self, db: &rusqlite::Connection) -> rusqlite::Result<u32> {
         let kib = self.cache_mib.clamp(2, 16) * 1024;
-        let pages = self.storage_mib.clamp(128, 4096) * 256;
+        let size: u32 = db.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+        let pages = self.storage_mib.clamp(1, 4096) * (1024 * 1024 / size);
         db.execute_batch(&format!(
             "PRAGMA cache_size=-{kib}; PRAGMA max_page_count={pages}; PRAGMA temp_store=FILE;"
-        ))
+        ))?;
+        // Leave up to 4 MiB for watched filename changes and FTS maintenance.
+        Ok(pages - (pages / 32).min(4 * 1024 * 1024 / size))
     }
 }
 impl Exclusions {

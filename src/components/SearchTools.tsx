@@ -3,7 +3,7 @@ import { IMAGE_EXTENSIONS } from '../parser.mjs';
 import { resolveRule } from '../filterRules';
 import {
   Check, CalendarDays, FileCode2, Presentation, Sheet, BookOpen, FileText, FileSpreadsheet, FileType, NotebookText, FolderOpen, HardDrive, Image, LoaderCircle,
-  RotateCcw, Search, SearchX, SlidersHorizontal, X,
+  FileArchive, Mail, RotateCcw, Search, SearchX, SlidersHorizontal, X,
 } from 'lucide-react';
 
 export type Rule = { field: string; op: string; value: string };
@@ -21,27 +21,33 @@ export const presets = [
     rule: () => ({ field: 'size', op: 'greater', value: '100000000' }) },
   { id: 'folders', name: 'Folders only', hint: '', icon: FolderOpen,
     rule: () => ({ field: 'kind', op: 'equals', value: 'folder' }) },
-  { id: 'docx', name: 'Word documents', hint: 'DOCX body and tables', icon: FileType,
-    rule: () => ({ field: 'extension', op: 'equals', value: 'docx' }) },
+  { id: 'docx', name: 'Word documents', hint: 'DOC and DOCX files', icon: FileType,
+    rule: () => ({ field: 'extension', op: 'equals_any', value: 'doc, docx' }) },
   { id: 'text', name: 'Text & Markdown', hint: 'TXT, MD and Markdown', icon: NotebookText,
     rule: () => ({ field: 'extension', op: 'equals_any', value: 'txt, md, markdown' }) },
   { id: 'csv', name: 'Delimited text', hint: 'CSV and TSV files', icon: FileSpreadsheet,
     rule: () => ({ field: 'extension', op: 'equals_any', value: 'csv, tsv' }) },
   { id: 'sheets', name: 'Spreadsheets', hint: 'XLSX, XLS, XLSM and ODS', icon: Sheet,
     rule: () => ({ field: 'extension', op: 'equals_any', value: 'xlsx, xls, xlsm, ods' }) },
-  { id: 'slides', name: 'Presentations', hint: 'PPTX, PPSX and ODP', icon: Presentation,
-    rule: () => ({ field: 'extension', op: 'equals_any', value: 'pptx, ppsx, odp' }) },
+  { id: 'slides', name: 'Presentations', hint: 'PowerPoint and ODP', icon: Presentation,
+    rule: () => ({ field: 'extension', op: 'equals_any', value: 'ppt, pps, pptx, ppsx, odp' }) },
   { id: 'odt', name: 'OpenDocument text', hint: 'ODT paragraphs and tables', icon: BookOpen,
     rule: () => ({ field: 'extension', op: 'equals', value: 'odt' }) },
+  { id: 'mail', name: 'Email messages', hint: 'EML and MSG', icon: Mail,
+    rule: () => ({ field: 'extension', op: 'equals_any', value: 'eml, msg' }) },
+  { id: 'books', name: 'Books & rich text', hint: 'EPUB and RTF', icon: BookOpen,
+    rule: () => ({ field: 'extension', op: 'equals_any', value: 'epub, rtf' }) },
+  { id: 'zip', name: 'ZIP archives', hint: 'Documents inside ZIP files', icon: FileArchive,
+    rule: () => ({ field: 'extension', op: 'equals', value: 'zip' }) },
   { id: 'markup', name: 'Web & XML', hint: 'HTML, HTM and XML', icon: FileCode2,
     rule: () => ({ field: 'extension', op: 'equals_any', value: 'html, htm, xml' }) },
 ];
-const documentPresets = presets.filter(p => ['pdf', 'docx', 'text', 'csv', 'sheets', 'slides', 'odt', 'markup'].includes(p.id));
+const documentPresets = presets.filter(p => ['pdf', 'docx', 'text', 'csv', 'sheets', 'slides', 'odt', 'markup', 'mail', 'books', 'zip'].includes(p.id));
 const defaultPresets = presets.slice(0, 4);
 
-export function EmptyResults({ phase, filtered, dirty, hasRules, error, documents, meaning, onClearFilter, onEdit, onPreset, isApplied, onStart, onChoose, canRun }: {
+export function EmptyResults({ phase, filtered, dirty, hasRules, error, documents, meaning, smart, expression, onClearFilter, onEdit, onPreset, isApplied, onStart, onChoose, canRun }: {
   phase: SearchPhase; filtered: boolean; dirty: boolean; hasRules: boolean; error: string;
-  documents: boolean; meaning?: boolean;
+  documents: boolean; meaning?: boolean; smart?: boolean; expression?: boolean;
   onClearFilter: () => void; onEdit: () => void; onPreset: (id: string) => void;
   onStart: () => void; onChoose: () => void; canRun: boolean; isApplied: (id: string) => boolean;
 }) {
@@ -68,8 +74,8 @@ export function EmptyResults({ phase, filtered, dirty, hasRules, error, document
   }
   return <div className="quick-start">
     <div className="quick-heading">
-      <h2>{meaning ? 'Search by meaning' : documents ? 'Search inside documents' : hasRules ? 'Refine your search' : 'Quick searches'}</h2>
-      <p>{meaning ? 'Describe a topic. Related passages appear first. Set up the model in Index & OCR.' : documents ? 'Enter a phrase above. Optionally narrow the search to one format.' :
+      <h2>{smart ? 'Search by topic' : meaning ? 'Search by meaning' : expression ? 'Search with an expression' : documents ? 'Search inside documents' : hasRules ? 'Refine your search' : 'Quick searches'}</h2>
+      <p>{smart ? 'Try “Travel expenses in Germany from the last two years”. Review the filters above. An optional offline model adds matches by meaning.' : expression ? 'Try (invoice OR receipt) AND NOT draft. Choose a file type below to narrow the search.' : meaning ? 'Describe a topic. Related passages appear first. Set up the model in Index & OCR.' : documents ? 'Enter a phrase above. Optionally narrow the search to one format.' :
         hasRules ? 'Add a filter or press Enter to search.' : 'Choose a starting point or type a filename above.'}</p>
     </div>
     <div className={documents ? 'presets formats' : 'presets'}>

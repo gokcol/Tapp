@@ -8,6 +8,7 @@ type ResultView = SortedBy & {
   filter: string;
 };
 type Action =
+  | { type: 'restore'; view: ResultView }
   | { type: 'clear'; relevance?: boolean }
   | { type: 'append'; rows: FileRow[] }
   | { type: 'sort'; field: string }
@@ -72,6 +73,7 @@ export function exportRows(view: ResultView) {
 
 export function updateView(view: ResultView, action: Action): ResultView {
   switch (action.type) {
+    case 'restore': return action.view;
     case 'clear':
       return action.relevance ? { ...emptyView, sort: 'relevance' } : view.sort === 'relevance' ? emptyView : { ...emptyView, sort: view.sort, ascending: view.ascending };
     case 'append': {

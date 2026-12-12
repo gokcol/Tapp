@@ -1,5 +1,5 @@
 //! Persistent, per-root snapshots. Contents and names share a single SQLite
-//! budget, transaction and clear guard. Never materialize a list of all paths.
+//! budget and clear guard. Publish names before starting any text writes.
 use super::{normalized, Index};
 use crate::search::{kind, millis, Query};
 use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension, Result};
@@ -100,8 +100,7 @@ impl Index {
         }
         s.pending += 1;
         if s.pending >= 512 {
-            s.db.execute_batch("COMMIT")?;
-            s.pending = 0;
+            s.commit()?;
         }
         Ok(())
     }
@@ -123,9 +122,9 @@ impl Index {
 
     // Commit in chunks. A stopped or interrupted build must never be marked ready.
     pub(crate) fn complete_root(&self, scope: Scope, stop: &AtomicBool) -> Result<()> {
-        self.finish();
-        let s = self.state.lock().unwrap();
-        while !stop.load(Ordering::Relaxed) && !self.failed.load(Ordering::Relaxed) {
+        let mut s = self.state.lock().unwrap();
+        s.commit()?;
+        while !stop.load(Ordering::Relaxed) && self.writable() {
             let n=s.db.execute("DELETE FROM files WHERE id IN (SELECT id FROM files WHERE scope=? AND generation<>? LIMIT 1024)",
                                params![scope.id,scope.generation])?;
             if n == 0 {
@@ -135,6 +134,25 @@ impl Index {
             }
         }
         Ok(())
+    }
+
+    // The extension index includes SQLite row IDs in ascending order. This
+    // skips unrelated paths even in folders containing millions of binaries.
+    pub(crate) fn document_page(
+        &self,
+        scope: Scope,
+        ext: &str,
+        after: i64,
+    ) -> Result<Vec<(i64, String)>> {
+        let s = self.state.lock().unwrap();
+        let mut stmt = s.db.prepare_cached(
+            "SELECT id,path FROM files INDEXED BY by_extension
+             WHERE scope=? AND ext=? AND id>? AND kind='file' ORDER BY id LIMIT 256",
+        )?;
+        let rows = stmt.query_map(params![scope.id, ext, after], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+        rows.collect()
     }
 
     pub(crate) fn forget_root(&self, root: &Path) -> Result<()> {
@@ -189,7 +207,7 @@ impl Plan {
             return plan;
         }
         let standard = !q.case_sensitive && q.diacritics_sensitive && q.language != "tr";
-        if q.rules.iter().any(|r| r.field == "content") {
+        if q.related.is_some() || q.rules.iter().any(|r| r.field == "content") {
             if let Some(grams) = super::required(q) {
                 plan.from="terms CROSS JOIN documents d ON d.id=terms.rowid CROSS JOIN files f ON f.path=CAST(d.path AS TEXT)";
                 plan.cursor = "terms.rowid";

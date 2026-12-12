@@ -137,7 +137,7 @@ try {
   // The phrase exists only inside this file. Run after the metadata and
   // screenshot checks so their fixture sizes and search state stay unchanged.
   const phrase = 'amber lantern';
-  await writeFile(join(fixture, 'Project notes.txt'), 'Design review\r\nUse an amber lantern for the opening scene.\r\n');
+  await writeFile(join(fixture, 'Project notes.txt'), 'Design review\r\nUse an amber lantern for the opening scene.\r\n' + 'Review\r\n'.repeat(7));
   await page.getByRole('button', {name:'Clear all', exact:true}).click();
   await page.getByRole('combobox', {name:'Search scope', exact:true}).selectOption('content');
   const indexSettings = page.getByRole('button', { name: 'Index and OCR settings' });
@@ -174,11 +174,35 @@ try {
   await query.press('Enter');
   await status.filter({hasText:/Finished · 1 match.*Local snapshot only/}).waitFor();
   assert.equal(await highlight.textContent(), 'opening scene');
+  await page.getByRole('button', {name:'Search within results',exact:true}).click();
+  await page.getByLabel('Refinement scope').selectOption('expression');
+  await page.getByLabel('Refinement query').fill('amber NEAR/1 lantern AND NOT draft');
+  await page.getByRole('button', {name:'Search results',exact:true}).click();
+  await page.getByRole('button', {name:'Back to results'}).waitFor();
+  await page.locator('.inline-preview mark').filter({hasText:/^amber$/i}).waitFor();
+  await page.getByRole('button', {name:'Back to results'}).click();
+  assert.equal(await highlight.textContent(), 'opening scene');
+  await page.getByRole('combobox', {name:'Search scope',exact:true}).selectOption('expression');
+  await query.fill('Review');
+  await query.press('Enter');
+  await note.locator('.inline-preview mark').filter({hasText:/^review$/i}).waitFor();
+  await note.click();
+  await matches.getByRole('button', {name:'Next page of matches'}).click();
+  await matches.locator('.preview-location').filter({hasText:/Line 7/}).waitFor();
+  await page.getByRole('combobox', {name:'Search scope',exact:true}).selectOption('smart');
+  await query.fill('Documents about amber lantern');
+  await query.press('Enter');
+  await status.filter({hasText:/Finished · .*Local snapshot only/}).waitFor();
+  await note.locator('.inline-preview mark').filter({hasText:/^amber lantern$/i}).waitFor();
+  await note.click();
+  await page.getByRole('button',{name:'Find related documents',exact:true}).click();
+  await page.getByRole('button',{name:'Back to results'}).click();
+  assert.equal(await highlight.textContent(),phrase);
   await indexSettings.click();
   await page.getByRole('button', {name: 'Clear entire index'}).click();
   await page.getByRole('button', {name: 'Confirm deletion for all folders'}).click();
   await page.getByText('Index cleared for all folders.', {exact:true}).waitFor();
-  await writeFile(join(output, 'native-smoke.json'), JSON.stringify({packagedActivation:true,metadataSearch:true,naturalLanguageRules:true,unicodeFileNames:true,csvFormulaEscaping:true,favorites:true,recentFolders:true,resultFilter:true,compactRows:true,openFolder:true,indexStatus,workspaceAndSidebar:true,appearanceRoundTrip:true,contentSearch:true,highlightedExcerpt:true,localIndexReuseAndClear:true,livePreview:true,localSnapshot:true},null,2));
+  await writeFile(join(output, 'native-smoke.json'), JSON.stringify({packagedActivation:true,metadataSearch:true,naturalLanguageRules:true,unicodeFileNames:true,csvFormulaEscaping:true,favorites:true,recentFolders:true,resultFilter:true,compactRows:true,openFolder:true,indexStatus,workspaceAndSidebar:true,appearanceRoundTrip:true,contentSearch:true,highlightedExcerpt:true,localIndexReuseAndClear:true,livePreview:true,localSnapshot:true,withinResults:true,expression:true,matchPaging:true,smartTopics:true,relatedDocuments:true},null,2));
 } catch (error) {
   if (page) {
     await page.screenshot({path:join(output, 'failure.png')}).catch(()=>{});

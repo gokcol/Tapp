@@ -1,7 +1,7 @@
 import React, { useId, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown, Info, ListFilterPlus, Plus, X } from 'lucide-react';
 import { IMAGE_EXTENSIONS } from '../parser.mjs';
-import { contentFormats, FilterRule, intervalAt, isContentField, type SearchScope } from '../filterRules';
+import { contentFormats, expressionHelp, scopeRule, FilterRule, intervalAt, isContentField, type SearchScope } from '../filterRules';
 import type { Rule } from './SearchTools';
 
 type Props = {
@@ -54,7 +54,7 @@ const combinedOps = {
   contains: textOps.contains, contains_all: textOps.contains_all, words: textOps.words,
   contains_any: textOps.contains_any, regex: textOps.regex,
 };
-const contentOps = { ...combinedOps, semantic: 'is related to', not_contains: textOps.not_contains, not_regex: textOps.not_regex };
+const contentOps = { ...combinedOps, expression: 'matches expression', semantic: 'is related to', smart: 'matches topic', not_contains: textOps.not_contains, not_regex: textOps.not_regex };
 const sizeUnits: Record<string, number> = { B: 1, KB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12 };
 const timeUnits = ['hours', 'days', 'weeks', 'months', 'years'];
 
@@ -72,6 +72,8 @@ function guidance({ field, op }: Rule): string {
   if (dateFields.includes(field)) return op === 'equals'
     ? 'Matches the exact local time. Use after and before to cover a full day.'
     : 'Choose a local date and time. Shortcuts set the time to midnight.';
+  if (op === 'expression') return expressionHelp;
+  if (op === 'smart') return 'Rank by keywords and related concepts. Import an offline model in Index & OCR to add semantic matches.';
   if (op === 'semantic') return 'Find related passages using the local multilingual model. Install the pack under Index & OCR.';
   if (op === 'contains_all') return 'Separate fragments with spaces. Each can appear anywhere, even inside a word.';
   if (op === 'words') return 'Separate words with spaces. All must appear as whole words, in any order.';
@@ -82,7 +84,7 @@ function guidance({ field, op }: Rule): string {
   if (op === 'regex' || op === 'not_regex') return 'Use a regular expression without surrounding slashes. ^ matches the start and $ the end.';
   if (field === 'name_or_content') return 'Checks the name first, then reads text in ' + contentFormats + ' files if needed.';
   if (field === 'content') return (op === 'not_contains' ? 'Exclude this phrase from ' : 'Find this phrase in ') +
-    contentFormats + ' files. Choose Hybrid or Thorough.';
+    contentFormats + ' files. Use Local for indexed text.';
   if (field === 'stem') return 'Matches the name without its final extension. For report.pdf, enter report.';
   if (field === 'folder') return 'Search the names of containing folders. Use Path to include the item name.';
   if (field === 'path') return 'Search the full path, including the item name.';
@@ -98,6 +100,7 @@ function placeholder({ field, op }: Rule) {
   if (op === 'contains_all' || op === 'words') return 'annual report';
   if (op === 'glob') return field === 'extension' ? 'doc*' : '*report*';
   if (op === 'regex' || op === 'not_regex') return 'Regular expression';
+  if (op === 'expression') return '(invoice OR receipt) AND tax';
   if (isContentField(field)) return 'Enter a phrase';
   return field === 'extension' ? 'pdf' : field === 'path' ? 'Path' : field === 'folder' ? 'Folder name' : 'File or folder name';
 }
@@ -284,7 +287,7 @@ export function RuleEditor(props: Props) {
   };
   const insertRule = (index: number) => {
     focusNext.current = { index, control: 'attribute' };
-    setRules(list => [...list.slice(0, index), props.scope === 'meaning' ? { field: 'content', op: 'semantic', value: '' } : { field: props.scope, op: 'contains', value: '' }, ...list.slice(index)]);
+    setRules(list => [...list.slice(0, index), scopeRule(props.scope, ''), ...list.slice(index)]);
   };
   const removeRule = (index: number, count = 1) => {
     focusNext.current = { index: Math.min(index, rules.length - count - 1), control: 'attribute' };

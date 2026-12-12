@@ -149,7 +149,10 @@ mod tests {
                 assert!(page.is_empty());
             } else {
                 assert_eq!(page, format!("Amount {n} €"));
-                assert_eq!(doc.excerpt(start..start + 6).location, format!("Page {n}"));
+                assert_eq!(
+                    doc.section().excerpt(start..start + 6).location,
+                    format!("Page {n}")
+                );
             }
         }
     }

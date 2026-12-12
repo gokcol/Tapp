@@ -3,19 +3,21 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
-import { Download, List, PanelRight, Plus, Search, ShieldCheck, X } from 'lucide-react';
+import { ArrowLeft, Check, ListFilter, Download, List, PanelRight, Plus, Search, ShieldCheck, X } from 'lucide-react';
 import { Brand, SavedItems, WorkspaceBar } from './WorkspaceBar';
 import { DocumentSettings } from './DocumentSettings';
 import { SearchBar } from './SearchBar';
 import { RuleEditor } from './RuleEditor';
 import { ResultsList } from './ResultsList';
+import { WithinResults } from './WithinResults';
 import { FileDetails } from './FileDetails';
 import { FolderLocations, type FolderControls } from './FolderLocations';
-import { FileActions, FileRow as Row } from './ResultActions';
-import { EmptyResults, SaveSearchDialog, SearchPhase } from './SearchTools';
+import { FileActions, FileRow as Row, type MatchPreview } from './ResultActions';
+import { EmptyResults, SaveSearchDialog, SearchPhase, type Rule } from './SearchTools';
 import { useSearchDraft } from './useSearchDraft';
 import { CustomFilters, FilterDialog, FilterDialogState } from './CustomFilters';
-import { isContentField, type CustomFilter } from '../filterRules';
+import { parseSmart } from '../smartQuery.mjs';
+import { isContentField, searchRules, type CustomFilter } from '../filterRules';
 import { readFolders, uniqueFolders, pathKey, containingFolder, FOLDER_LIMIT } from '../locations.mjs';
 import { emptyView, exportRows, updateView } from '../resultView';
 import { APPEARANCE_KEY, Appearance, displayAppearance, readAppearance } from '../appearance';
@@ -36,13 +38,13 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   const [favorites, setFavorites] = useState<string[]>(() => readFolders('myfind-favorites'));
   const [recent, setRecent] = useState<string[]>(() => readFolders('myfind-recent'));
   const [view, dispatch] = React.useReducer(updateView, emptyView);
-  const { rows, visible: filteredRows, filter, sort, ascending } = view;
+  const { rows, filter, sort, ascending } = view;
   const [performance, setPerformance] = useState(readPerformance);
   const [appearance, setAppearance] = useState(readAppearance);
   const [showDetails, setShowDetails] = useState(true);
   const [showSidebar, setShowSidebar] = useState(() => localStorage.getItem('myfind-sidebar') === 'true');
-  const [dialog, setDialog] = useState<'search' | 'documents' | FilterDialogState | { type: 'appearance'; value: Appearance; sidebar: boolean } | null>(null);
-  const preview = dialog && dialog !== 'search' && dialog !== 'documents' && dialog.type === 'appearance' ? dialog : null;
+  const [dialog, setDialog] = useState<'search' | 'documents' | 'within' | FilterDialogState | { type: 'appearance'; value: Appearance; sidebar: boolean } | null>(null);
+  const preview = dialog && typeof dialog === 'object' && dialog.type === 'appearance' ? dialog : null;
   const display = preview?.value ?? appearance;
   const sidebar = preview?.sidebar ?? showSidebar;
   const compact = display.density === 'compact';
@@ -62,7 +64,6 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   const liveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [editRevision, recordEdit] = React.useReducer((n: number) => n + 1, 0);
   const typed = useRef<string | null>(null);
-  const jobRefOptions = useRef({ live: false, mode: '', result_limit: 50000, calculate_folder_sizes: false });
   const persist = React.useCallback((key: string, value: unknown) => {
     try { localStorage.setItem(key, JSON.stringify(value)); }
     catch { setStatus('Your changes work for this session, but could not be saved.'); }
@@ -81,11 +82,24 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   const [ocrLanguage, setOcrLanguage] = useState('');
   const indexed = roots.length > 0 && roots.every(p => indexFolders.includes(p));
   const contentOptions = {
+    ...(performance.model !== 'auto' && { model: performance.model }),
     ...resourceOptions(performance),
     ...(indexed && (draft.contentSearch || draft.mode === 'local') && { local_index: true }),
     ...(draft.contentSearch && ocrLanguage && { ocr_language: ocrLanguage }),
   };
   const query = { ...draft.query, ...contentOptions };
+  const jobRefOptions = useRef({ ...query, live: false });
+  // Retain one immutable view for Back. Never retain a chain of previous
+  // results or recopy thousands of excerpts into saved searches.
+  const [base, setBase] = useState<{
+    view: typeof view; options: typeof jobRefOptions.current; phase: SearchPhase;
+    status: string; text: string; count: number; selected: Row | null;
+    related: boolean; similar: boolean;
+  } | null>(null);
+  const filteredRows = React.useMemo(() => base?.similar ? view.visible.filter(r => r.similar_text) : view.visible,
+    [base?.similar, view.visible]);
+  const similarCount = React.useMemo(() => base?.related ? rows.reduce((n, r) => n + Number(!!r.similar_text), 0) : 0,
+    [base?.related, rows]);
   function changeIndex(folders: string[]) {
     setIndexFolders(folders);
     persist('tapp-index-folders', folders);
@@ -216,6 +230,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   function newSearch() {
     if (busy) return;
     jobRef.current = '';
+    setBase(null);
     setLastQuery('');
     setPhase('idle');
     setStatus('Ready to search');
@@ -231,7 +246,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   function checkCriteria(asFilter = false) {
     if (asFilter && !query.rules.length) return false;
     if (!asFilter && !roots.length) { setStatus('Choose at least one search folder.'); return false; }
-    if (!asFilter && draft.scope !== 'name' && !query.rules.some(rule => isContentField(rule.field))) {
+    if (!asFilter && draft.scope !== 'name' && !(draft.scope === 'smart' && query.rules.length) && !query.rules.some(rule => isContentField(rule.field))) {
       setStatus('Enter text to find in documents or switch the search scope to Name.');
       inputRef.current?.focus();
       return false;
@@ -270,16 +285,37 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
     else applyFilter(item, false);
   }
 
-  const runSearch = async (live: boolean) => {
+  const runSearch = async (live: boolean, refine?: Rule, related?: Row) => {
     clearTimeout(liveTimer.current);
     if (((busy || pending.current) && !jobRefOptions.current.live) || !ready) return;
     if (live && (!indexed || !query.rules.length || query.rules.some(r => !r.value.trim()) ||
         query.hidden || query.packages || query.include_trash || query.calculate_folder_sizes)) return;
-    if (!live && !checkCriteria()) return;
-    const full = { ...draft.forRun(), ...contentOptions };
-    const request = live ? { ...full, mode: 'local', local_index: true, result_limit: Math.min(100, full.result_limit) } : full;
-    clearResults(request.rules.some(r => r.op === 'semantic'));
-    setLastQuery(JSON.stringify(full));
+    const secondary = !!(refine || related);
+    if (!live && !secondary && !checkCriteria()) return;
+    const full = secondary ? query : { ...draft.forRun(), ...contentOptions };
+    let request = live ? { ...full, mode: 'local', local_index: true, result_limit: Math.min(100, full.result_limit) } : full;
+    if (secondary) {
+      const { live: _live, ...source } = jobRefOptions.current;
+      const local = source.mode === 'local';
+      if (base || !filteredRows.length || (local && !indexed) || JSON.stringify(source.roots) !== JSON.stringify(roots)) return;
+      const now = new Date();
+      const rules = refine?.op === 'smart'
+        ? searchRules(parseSmart(refine.value, source.language, now, draft.languages).rules, now)
+        : refine ? [refine] : [];
+      if (refine && !rules.length) return;
+      request = {
+        ...source, policy: resourceOptions(performance).policy, rules, any: false,
+        model: performance.model, calculate_folder_sizes: false, mode: local ? 'local' : 'thorough',
+        local_index: indexed, ocr_language: ocrLanguage, result_limit: related ? source.result_limit : 50000,
+      };
+      setBase({ view, options: jobRefOptions.current, phase, status,
+        text: related?.name ?? refine!.value, count: filteredRows.length, selected, related: !!related, similar: false });
+      setDialog(null);
+    } else {
+      setBase(null);
+      setLastQuery(JSON.stringify(full));
+    }
+    clearResults(!!related || request.rules.some(r => r.op === 'semantic' || r.op === 'smart'));
     setPhase('running');
     jobRefOptions.current = { ...request, live };
     const id = crypto.randomUUID();
@@ -288,8 +324,10 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
     setStatus('Starting search…');
 
     try {
-      await invoke('search', { id, query: request });
-      if (!live && jobRef.current === id) rememberFolders(roots);
+      const target = refine ? { within: filteredRows.map(row => row.path) } :
+        related ? { related: fileMetadata(related) } : live ? { live_preview: true } : {};
+      await invoke('search', { id, query: { ...request, ...target } });
+      if (!live && !secondary && jobRef.current === id) rememberFolders(roots);
     } catch (e) {
       if (jobRef.current !== id || !pending.current) return;
       clearResults();
@@ -300,6 +338,31 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   };
 
   const startSearch = () => runSearch(false);
+  function restoreResults() {
+    if (!base || busy) return;
+    jobRefOptions.current = base.options;
+    dispatch({ type: 'restore', view: base.view });
+    setPhase(base.phase);
+    setStatus(base.status);
+    setSelected(base.selected);
+    setError('');
+    setBase(null);
+  }
+  function fileMetadata({ previews, match_count, similarity, similar_text, ...metadata }: Row) {
+    return metadata;
+  }
+  const loadMatches = (file: Row, offset: number) => {
+    const { live: _live, ...options } = jobRefOptions.current;
+    const metadata = fileMetadata(file);
+    const canCache = options.roots.every(root => indexFolders.includes(root));
+    if (options.mode === 'local' && !canCache) return Promise.reject('The local index is disabled.');
+    return invoke<{ previews: MatchPreview[]; match_count: number; page_hits?: Record<string, number> }>('match_page', {
+      query: { ...options, local_index: !!options.local_index && canCache, policy: resourceOptions(performance).policy,
+        ...(_live && { live_preview: true }),
+        ...(base?.related && base.selected && { related: fileMetadata(base.selected) }) },
+      file: metadata, offset,
+    });
+  };
   const editQuery = (value: string, composing = false) => {
     typed.current = composing ? null : value;
     if (!composing && performance.live) recordEdit();
@@ -360,7 +423,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   const exportResults = async () => {
     try {
       const p = await save({ defaultPath: 'tapp-find-results.csv', filters: [{ name: 'CSV', extensions: ['csv'] }] });
-      if (p) { await invoke('export_csv', { path: p, rows: exportRows(view) }); setStatus('Results exported'); }
+      if (p) { await invoke('export_csv', { path: p, rows: exportRows(base?.similar ? { ...view, rows: filteredRows, filter: '' } : view) }); setStatus('Results exported'); }
     } catch (e) { setStatus(String(e)); }
   };
 
@@ -442,8 +505,18 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
           {!busy && <button onClick={startSearch}>Update results</button>}
         </div>}
 
+        {base && <div className="pending refinement">
+          <button disabled={busy} onClick={restoreResults}><ArrowLeft />Back to results</button>
+          <span title={base.text}>{base.related ? 'Related to' :
+            'Within ' + base.count.toLocaleString() + (base.count === 1 ? ' item' : ' items') + ' ·'} “{base.text}”</span>
+          {base.related && similarCount > 0 && <button className="similar-only" aria-pressed={base.similar}
+            title="Show only results with similar wording" onClick={() => { setSelected(null); setBase({ ...base, similar: !base.similar }); }}>
+            {base.similar && <Check />}Similar text ({similarCount.toLocaleString()})
+          </button>}
+        </div>}
+
         {!!rows.length && <div className="resultsbar">
-          <strong>{filter ? filteredRows.length.toLocaleString() + ' of ' : ''}{rows.length.toLocaleString()} {rows.length === 1 ? 'result' : 'results'}</strong>
+          <strong>{filter || base?.similar ? filteredRows.length.toLocaleString() + ' of ' : ''}{rows.length.toLocaleString()} {rows.length === 1 ? 'result' : 'results'}</strong>
           <div className="result-filter">
             <Search />
             <input aria-label="Filter results" title="Filter the displayed file names and paths" placeholder="Filter results…" value={filter}
@@ -454,6 +527,11 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
               }} />
             {filter && <button className="icon-only" aria-label="Clear result filter" onClick={clearFilter}><X /></button>}
           </div>
+          {!base && <button className="search-within" aria-label="Search within results"
+            title="Search within results" disabled={busy || !filteredRows.length ||
+              JSON.stringify(roots) !== JSON.stringify(jobRefOptions.current.roots) ||
+              (jobRefOptions.current.mode === 'local' && !indexed)}
+            onClick={() => setDialog('within')}><ListFilter />{display.toolbar === 'labels' && <span>Search within</span>}</button>}
           <span className="spacer" />
           <button className="icon-only" aria-label="Compact rows" title="Compact rows" aria-pressed={compact}
             onClick={() => saveAppearance({ ...appearance, density: compact ? 'comfortable' : 'compact' })}><List /></button>
@@ -471,11 +549,13 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
             selected={selected} setSelected={setSelected} busy={busy} actions={actions} compact={compact}
             focusFirst={focusFirst} searchId={jobRef.current + filter}
             emptyState={filteredRows.length ? null : <EmptyResults phase={phase} filtered={!!filter && !!rows.length} dirty={dirty}
-              documents={draft.scope === 'content' || draft.scope === 'meaning'} meaning={draft.scope === 'meaning'} hasRules={draft.hasCriteria} error={error} onClearFilter={clearFilter} onEdit={() => setAdvanced(true)}
+              smart={draft.scope === 'smart'} documents={draft.scope === 'smart' || draft.scope === 'content' || draft.scope === 'meaning' || draft.scope === 'expression'} meaning={draft.scope === 'meaning'} expression={draft.scope === 'expression'} hasRules={draft.hasCriteria} error={error} onClearFilter={clearFilter} onEdit={() => setAdvanced(true)}
               onPreset={id => addPreset(id, true)} isApplied={id => draft.presetIndex(id) >= 0}
               onStart={startSearch} onChoose={chooseLocation} canRun={ready} />}
           />
-          {selected && showDetails && <FileDetails file={selected} onClose={() => setSelected(null)} actions={actions}
+          {selected && showDetails && <FileDetails file={selected} loadMatches={busy ? undefined : loadMatches}
+            onRelated={busy || base || JSON.stringify(jobRefOptions.current.roots) !== JSON.stringify(roots) ||
+              (jobRefOptions.current.mode === 'local' && !indexed) ? undefined : file => runSearch(false, undefined, file)} onClose={() => setSelected(null)} actions={actions}
             folderSizes={jobRefOptions.current.calculate_folder_sizes} />}
         </div>
 
@@ -485,6 +565,8 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
         </footer>
       </main>
 
+      {dialog === 'within' && <WithinResults count={filteredRows.length}
+        local={jobRefOptions.current.mode === 'local'} onClose={() => setDialog(null)} onSearch={term => runSearch(false, term)} />}
       {dialog === 'documents' && <DocumentSettings settings={performance} roots={roots} indexed={indexed} language={ocrLanguage}
         folders={indexFolders} watching={watching}
         onClear={() => { changeIndex([]); rememberWatches([]); }} onClose={() => setDialog(null)}
@@ -526,7 +608,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
           persist('myfind-sidebar', preview.sidebar);
           saveAppearance(preview.value);
         }} onClose={() => setDialog(null)} />}
-      {dialog && dialog !== 'search' && dialog !== 'documents' && dialog.type !== 'appearance' && <FilterDialog state={dialog}
+      {dialog && typeof dialog === 'object' && dialog.type !== 'appearance' && <FilterDialog state={dialog}
         current={draft.currentFilter} filters={draft.filters} onClose={() => setDialog(null)}
         onSave={name => { draft.saveFilter(name); setDialog(null); }}
         onApply={applyFilter} onDelete={item => { draft.deleteFilter(item); setDialog(null); }} />}

@@ -1,6 +1,10 @@
 //! Read a supported document at most once per search, after cheaper checks.
 //! Only short original-text excerpts cross the webview boundary.
 use super::{Candidate, Fold, Matcher};
+mod archive;
+mod expression;
+mod extras;
+mod legacy;
 pub(crate) mod local;
 pub(crate) mod maintenance;
 mod markup;
@@ -27,17 +31,20 @@ const MAX_FILE: usize = 32 * 1024 * 1024;
 const MAX_TEXT: usize = 16 * 1024 * 1024;
 const MAX_PREVIEWS: usize = 5;
 
+const DOCUMENT_EXTENSIONS: &[&str] = &[
+    "txt", "md", "markdown", "csv", "tsv", "docx", "pdf", "odt", "ods", "odp", "xlsx", "xls",
+    "xlsm", "pptx", "ppsx", "htm", "html", "xml", "zip", "doc", "ppt", "pps", "msg", "epub", "eml",
+    "rtf", "json", "log", "rst",
+];
+
 pub(super) fn supported(path: &Path, images: bool) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|ext| {
             images && ocr::image(ext)
-                || [
-                    "txt", "md", "markdown", "csv", "tsv", "docx", "pdf", "odt", "ods", "odp",
-                    "xlsx", "xls", "xlsm", "pptx", "ppsx", "htm", "html", "xml",
-                ]
-                .iter()
-                .any(|kind| ext.eq_ignore_ascii_case(kind))
+                || DOCUMENT_EXTENSIONS
+                    .iter()
+                    .any(|kind| ext.eq_ignore_ascii_case(kind))
         })
 }
 
@@ -52,9 +59,15 @@ pub struct Preview {
 #[derive(Clone, Serialize, Debug, Default)]
 pub struct Matches {
     #[serde(skip_serializing_if = "Option::is_none")]
-    similarity: Option<f32>,
+    pub(crate) similarity: Option<f32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    similar_text: bool,
     match_count: usize,
     previews: Vec<Preview>,
+    // Only requested when inspecting a single document. Never include this
+    // index on search result rows, which can number in the tens of thousands.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    page_hits: BTreeMap<usize, usize>,
 }
 
 #[derive(Debug)]
@@ -65,6 +78,7 @@ pub(super) struct ContentRule {
     require_all: bool,
     patterns: Vec<Regex>,
     meaning: Option<semantic::Meaning>,
+    expression: Option<expression::Expression>,
 }
 
 impl ContentRule {
@@ -72,6 +86,7 @@ impl ContentRule {
         rule: &Rule,
         fold: &Fold,
         model_dir: Option<&Path>,
+        model_choice: &str,
         prior: &[Self],
     ) -> Result<Self, String> {
         let op = rule.op.as_str();
@@ -81,16 +96,28 @@ impl ContentRule {
         if allow_name && negative {
             return Err("Use separate exclusions for name and content.".into());
         }
+        if op == "expression" && !allow_name {
+            return Ok(Self {
+                allow_name,
+                negative,
+                regex,
+                require_all: false,
+                patterns: Vec::new(),
+                meaning: None,
+                expression: Some(expression::Expression::compile(&rule.value, fold)?),
+            });
+        }
         let value = fold.with_text(&rule.value, regex, str::to_owned);
         if value.trim().is_empty() {
             return Err("Enter text to find in documents.".into());
         }
-        if op == "semantic" && !allow_name {
-            let model_dir = model_dir.ok_or("Select a model in Index & OCR.")?;
-            let meaning = semantic::Meaning::new(
+        if matches!(op, "semantic" | "smart") && !allow_name {
+            let meaning = semantic::Meaning::topic(
                 model_dir,
                 &rule.value,
                 prior.iter().find_map(|r| r.meaning.as_ref()),
+                op == "smart",
+                model_choice,
             )?;
             return Ok(Self {
                 allow_name,
@@ -99,6 +126,7 @@ impl ContentRule {
                 require_all: false,
                 patterns: Vec::new(),
                 meaning: Some(meaning),
+                expression: None,
             });
         }
         let terms: Vec<&str> = match op {
@@ -146,6 +174,7 @@ impl ContentRule {
         Ok(Self {
             allow_name,
             meaning: None,
+            expression: None,
             negative,
             regex,
             require_all: matches!(op, "words" | "contains_all"),
@@ -162,6 +191,82 @@ impl ContentRule {
     }
 }
 
+impl Matcher {
+    pub(crate) fn use_reference(
+        &mut self,
+        q: &crate::search::Query,
+        path: &Path,
+        meta: &Metadata,
+        cancel: &AtomicBool,
+    ) -> Result<(), String> {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !supported(path, !q.ocr_language.is_empty()) || ext == "zip" {
+            return Err("Select a single supported document to find related files.".into());
+        }
+        let (file, actual) =
+            Document::open(path, meta).map_err(|reason| format!("Source document is {reason}."))?;
+        if actual.len() != meta.len() || actual.modified().ok() != meta.modified().ok() {
+            return Err("The source changed. Search again.".into());
+        }
+        // Only reuse the cache for an opted-in, non-excluded source. A Local
+        // search never silently switches to extracting a missing document.
+        let cached = q
+            .index_file
+            .as_deref()
+            .filter(|_| q.local_index && !self.excluded_from_index(path, false))
+            .and_then(|db| {
+                let key = local::stamp(&actual, &self.ocr)?;
+                let i = local::Index::open(db, q)?;
+                match i.lookup(path, &key) {
+                    local::Lookup::Found(doc) => Some(doc),
+                    _ => None,
+                }
+            });
+        let doc = match cached {
+            Some(doc) => doc,
+            None if self.cached_only => {
+                return Err(
+                    "This document is missing from the local cache. Use Hybrid to read it.".into(),
+                )
+            }
+            None => std::panic::catch_unwind(|| {
+                Document::read(&file, &actual, &ext, &q.ocr_language, cancel)
+            })
+            .unwrap_or(Err("unreadable"))
+            .map_err(|e| format!("Cannot compare the selected document ({e})."))?,
+        };
+        let meaning = semantic::Meaning::related(
+            q.index_file.as_deref().and_then(Path::parent),
+            &doc.text,
+            &q.model,
+            cancel,
+        )?;
+        self.content_rules.push(ContentRule {
+            allow_name: false,
+            negative: false,
+            regex: false,
+            require_all: false,
+            patterns: Vec::new(),
+            meaning: Some(meaning),
+            expression: None,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn keyword_fallback(&self) -> bool {
+        let mut queries = self
+            .content_rules
+            .iter()
+            .filter_map(|r| r.meaning.as_ref())
+            .peekable();
+        queries.peek().is_some() && !queries.any(|m| m.uses_vectors())
+    }
+}
+
 struct ReadTask<'a> {
     path: PathBuf,
     meta: Metadata,
@@ -175,6 +280,7 @@ impl ReadTask<'_> {
         matcher: &Matcher,
         index: Option<&local::Index>,
         cancel: &AtomicBool,
+        offset: Option<usize>,
     ) -> Result<(Option<FileEntry>, bool), &'static str> {
         if cancel.load(Ordering::Relaxed) {
             return Err("cancelled");
@@ -209,22 +315,35 @@ impl ReadTask<'_> {
             }
         };
         let mut passages = Vec::new();
-        if let Some(meaning) = self.rules.iter().find_map(|rule| rule.meaning.as_ref()) {
+        if let Some(meaning) = self
+            .rules
+            .iter()
+            .filter_map(|rule| rule.meaning.as_ref())
+            .find(|m| m.uses_vectors())
+            .filter(|_| doc.locations.members.is_empty())
+        {
             let cached = key
                 .as_ref()
                 .and_then(|(i, stamp)| i.passages(&self.path, stamp));
             passages = if let Some(bytes) = cached {
                 bytes
             } else {
-                let bytes = meaning.passages(&doc.text, cancel)?;
-                if let Some((i, stamp)) = key.as_ref() {
-                    i.save_passages(&self.path, stamp, &bytes);
+                match meaning.passages(&doc.text, cancel) {
+                    Ok(bytes) => {
+                        if let Some((i, stamp)) = key.as_ref() {
+                            i.save_passages(&self.path, stamp, &bytes);
+                        }
+                        bytes
+                    }
+                    // Keep lexical and document comparison results available
+                    // even when a large file exceeds the vector limit.
+                    Err("too large") if meaning.can_compare_text() => Vec::new(),
+                    Err(reason) => return Err(reason),
                 }
-                bytes
             };
         }
         let row = doc
-            .evaluate(&self.rules, matcher, cancel, &passages)
+            .evaluate(&self.rules, matcher, cancel, &passages, offset)
             .map(|evidence| {
                 let mut row = entry(&self.path, &self.meta);
                 row.matches = evidence;
@@ -242,6 +361,7 @@ pub struct DocumentScan<'a> {
     first_read: bool,
     capacity: usize,
     pub matcher: &'a Matcher,
+    reference: Option<PathBuf>,
     cancel: &'a AtomicBool,
     processed: Option<HashSet<PathBuf>>,
     skipped: BTreeMap<&'static str, usize>,
@@ -254,7 +374,11 @@ impl<'a> DocumentScan<'a> {
         overlaps: bool,
         q: &crate::search::Query,
     ) -> Self {
-        let limit = q.result_limit;
+        let limit = if q.ranked_limit() {
+            usize::MAX
+        } else {
+            q.result_limit
+        };
         let requested = q.local_index && matcher.has_content();
         let index = q
             .index_file
@@ -290,7 +414,8 @@ impl<'a> DocumentScan<'a> {
             requested,
             batch: Vec::new(),
             first_read: true,
-            processed: overlaps.then(HashSet::new),
+            reference: q.related.as_ref().map(|seed| PathBuf::from(&seed.path)),
+            processed: (overlaps && !q.ranked_limit()).then(HashSet::new),
             skipped: BTreeMap::new(),
         }
     }
@@ -314,6 +439,17 @@ impl<'a> DocumentScan<'a> {
                 .into(),
             );
         }
+        if self
+            .index
+            .as_ref()
+            .is_some_and(|i| i.full.load(Ordering::Relaxed))
+        {
+            warnings.push(if self.matcher.cached_only {
+                "Document cache full. Local text results may be incomplete. Use Hybrid or increase storage."
+            } else {
+                "Document cache full. New text was searched directly."
+            }.into());
+        }
         self.index
             .as_ref()
             .map_or(0, |i| i.hits.load(Ordering::Relaxed))
@@ -326,6 +462,19 @@ impl<'a> DocumentScan<'a> {
             .collect()
     }
 
+    pub(crate) fn match_page(
+        &mut self,
+        path: &Path,
+        meta: &Metadata,
+        offset: usize,
+    ) -> Option<Box<Matches>> {
+        let task = self.classify(path, meta, None, false)??;
+        task.read(self.matcher, self.index.as_ref(), self.cancel, Some(offset))
+            .ok()?
+            .0?
+            .matches
+    }
+
     // Reject, accept without reading, or defer to one bounded document read.
     fn classify(
         &mut self,
@@ -334,6 +483,9 @@ impl<'a> DocumentScan<'a> {
         size: Option<u64>,
         prefiltered: bool,
     ) -> Option<Option<ReadTask<'a>>> {
+        if self.reference.as_deref() == Some(path) {
+            return None;
+        }
         let m = self.matcher;
         if m.has_content() && m.any {
             let item = Candidate::WithMetadata(path, meta, size);
@@ -416,7 +568,10 @@ impl<'a> DocumentScan<'a> {
             Some(Some(task)) => {
                 // Keep large reads serial. Queue paths, never file buffers.
                 let large = meta.len() > 1024 * 1024
-                    || task.ext == "xls"
+                    || matches!(
+                        task.ext.as_str(),
+                        "xls" | "zip" | "epub" | "ppt" | "pps" | "doc" | "msg"
+                    )
                     || (!self.matcher.ocr.is_empty()
                         && (task.ext == "pdf" || ocr::image(&task.ext)));
                 if large && !self.flush(emit) {
@@ -442,7 +597,8 @@ impl<'a> DocumentScan<'a> {
         if self.batch.is_empty() {
             return true;
         }
-        let read = |task: &ReadTask| task.read(self.matcher, self.index.as_ref(), self.cancel);
+        let read =
+            |task: &ReadTask| task.read(self.matcher, self.index.as_ref(), self.cancel, None);
         let results: Vec<_> = match &self.pool {
             Some(pool) if self.batch.len() > 1 => {
                 pool.install(|| self.batch.par_iter().map(read).collect())
@@ -457,7 +613,7 @@ impl<'a> DocumentScan<'a> {
             let row = match result {
                 Ok((row, incomplete)) => {
                     if incomplete {
-                        *self.skipped.entry("PDFs with incomplete OCR").or_default() += 1;
+                        *self.skipped.entry("partially read documents").or_default() += 1;
                     }
                     row
                 }
@@ -504,6 +660,10 @@ fn offline(_meta: &Metadata) -> bool {
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Locations {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    labels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    members: Vec<archive::Member>,
     page_starts: Vec<usize>,
     slides: bool,
     paragraphs: bool,
@@ -521,6 +681,13 @@ struct Document {
 }
 
 impl Document {
+    fn section(&self) -> Section<'_> {
+        Section {
+            text: &self.text,
+            locations: &self.locations,
+        }
+    }
+
     fn empty() -> Self {
         Self {
             text: String::new(),
@@ -589,17 +756,31 @@ impl Document {
             }
             data.extend_from_slice(&buffer[..n]);
         }
+        Self::decode(&data, ext, language, cancel)
+    }
+
+    fn decode(
+        data: &[u8],
+        ext: &str,
+        language: &str,
+        cancel: &AtomicBool,
+    ) -> Result<Self, &'static str> {
+        crate::document::check(cancel)?;
         match ext {
-            "pdf" => return pdf::extract(&data, language, cancel),
+            "zip" => return archive::extract(data, cancel),
+            "doc" if data.starts_with(br"{\rtf") => return extras::extract(data, "rtf", cancel),
+            "doc" | "ppt" | "pps" | "msg" => return legacy::extract(data, ext, cancel),
+            "eml" | "epub" | "rtf" => return extras::extract(data, ext, cancel),
+            "pdf" => return pdf::extract(data, language, cancel),
             _ if ocr::image(ext) && !language.is_empty() => {
-                return ocr::picture(&data, language, cancel)
+                return ocr::picture(data, language, cancel)
             }
-            "xlsx" | "xls" | "xlsm" => return sheets::excel(&data, ext, cancel),
-            "odt" | "ods" | "odp" | "pptx" | "ppsx" => return office::extract(&data, ext, cancel),
-            "htm" | "html" | "xml" => return markup::extract(&data, ext, cancel),
+            "xlsx" | "xls" | "xlsm" => return sheets::excel(data, ext, cancel),
+            "odt" | "ods" | "odp" | "pptx" | "ppsx" => return office::extract(data, ext, cancel),
+            "htm" | "html" | "xml" => return markup::extract(data, ext, cancel),
             _ => (),
         }
-        let text = crate::document::extract(&data, ext, cancel)?;
+        let text = crate::document::extract(data, ext, cancel)?;
         Ok(Self {
             text,
             locations: Locations {
@@ -615,18 +796,108 @@ impl Document {
         matcher: &Matcher,
         cancel: &AtomicBool,
         passages: &[u8],
+        requested: Option<usize>,
+    ) -> Option<Option<Box<Matches>>> {
+        let mut offset = requested.unwrap_or_default();
+        if self.locations.members.is_empty() {
+            return self.section().evaluate(
+                rules,
+                matcher,
+                cancel,
+                passages,
+                &mut offset,
+                requested.is_some(),
+            );
+        }
+        // Every member is its own document. Neither phrases nor AND/NEAR
+        // expressions can span unrelated files inside the same archive.
+        let mut combined = Matches::default();
+        let mut matched = false;
+        for member in &self.locations.members {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            let text = self.text.get(member.start..member.end)?;
+            let section = Section {
+                text,
+                locations: &member.locations,
+            };
+            let vectors = match rules
+                .iter()
+                .filter_map(|r| r.meaning.as_ref())
+                .find(|m| m.uses_vectors())
+            {
+                Some(meaning) => match meaning.passages(text, cancel) {
+                    Ok(bytes) => bytes,
+                    Err("too large") if meaning.can_compare_text() => Vec::new(),
+                    Err("cancelled") => return None,
+                    Err(_) => continue,
+                },
+                None => Vec::new(),
+            };
+            let mut next_offset = offset;
+            if let Some(hits) =
+                section.evaluate(rules, matcher, cancel, &vectors, &mut next_offset, false)
+            {
+                offset = next_offset;
+                matched = true;
+                if let Some(hits) = hits {
+                    combined.match_count += hits.match_count;
+                    combined.similar_text |= hits.similar_text;
+                    if let Some(s) = hits.similarity {
+                        combined.similarity =
+                            Some(combined.similarity.map_or(s, |prev| prev.max(s)));
+                    }
+                    for mut hit in hits
+                        .previews
+                        .into_iter()
+                        .take(MAX_PREVIEWS - combined.previews.len())
+                    {
+                        hit.location = format!("{} · {}", member.name, hit.location);
+                        combined.previews.push(hit);
+                    }
+                }
+            }
+        }
+        matched.then(|| (combined.match_count != 0).then(|| Box::new(combined)))
+    }
+}
+
+struct Section<'a> {
+    text: &'a str,
+    locations: &'a Locations,
+}
+
+impl Section<'_> {
+    fn evaluate(
+        &self,
+        rules: &[&ContentRule],
+        matcher: &Matcher,
+        cancel: &AtomicBool,
+        passages: &[u8],
+        offset: &mut usize,
+        inspect: bool,
     ) -> Option<Option<Box<Matches>>> {
         let mut matched = false;
         let mut result = Matches::default();
         for rule in rules.iter().filter_map(|r| r.meaning.as_ref()) {
-            if let Some((range, score)) = rule.best(passages, &self.text) {
+            if let Some(semantic::Hit {
+                range,
+                score,
+                reason,
+                similar,
+            }) = rule.rank(passages, self.text, cancel)
+            {
+                result.similar_text |= similar;
                 matched = true;
                 result.match_count += 1;
                 result.similarity = Some(result.similarity.unwrap_or_default().max(score));
-                if result.previews.len() < MAX_PREVIEWS {
+                if *offset > 0 {
+                    *offset -= 1;
+                } else if result.previews.len() < MAX_PREVIEWS {
                     let mut preview = self.excerpt(range);
                     preview.location =
-                        format!("Related · {} · {:.0}%", preview.location, score * 100.);
+                        format!("{reason} · {} · {:.0}%", preview.location, score * 100.);
                     result.previews.push(preview);
                 }
             } else if !matcher.any {
@@ -643,14 +914,62 @@ impl Document {
                 continue;
             }
             let fold = &matcher.fold;
-            fold.with_text(&self.text, regex, |haystack| {
+            fold.with_text(self.text, regex, |haystack| {
                 let mut ranges = vec![];
+                let mut number = result.match_count;
+                let mut starts = Vec::new();
+                if inspect && self.locations.page_starts.len() > 1 {
+                    // Convert only page boundaries, in one pass even when
+                    // folding changes byte offsets in a multilingual PDF.
+                    let mut last = 0;
+                    let mut pos = 0;
+                    let unchanged = self.text.is_ascii() && !fold.turkish;
+                    for &at in &self.locations.page_starts {
+                        if cancel.load(Ordering::Relaxed) {
+                            return None;
+                        }
+                        let part = self.text.get(last..at)?;
+                        pos += if unchanged {
+                            part.len()
+                        } else {
+                            fold.with_text(part, regex, str::len)
+                        };
+                        starts.push(pos);
+                        last = at;
+                    }
+                }
+                let mut record = |span: Range<usize>| {
+                    if !starts.is_empty() {
+                        let page = starts.partition_point(|&at| at <= span.start);
+                        result.page_hits.entry(page).or_insert(number);
+                    }
+                    number += 1;
+                    if *offset > 0 {
+                        *offset -= 1;
+                    } else if ranges.len() < MAX_PREVIEWS {
+                        ranges.push(span);
+                    }
+                };
                 for rule in rules
                     .iter()
                     .filter(|r| r.regex == regex && r.meaning.is_none())
                 {
                     if cancel.load(Ordering::Relaxed) {
                         return None;
+                    }
+                    if let Some(expression) = &rule.expression {
+                        if let Some(count) = expression.visit(
+                            haystack,
+                            cancel,
+                            self.locations.incomplete,
+                            &mut record,
+                        ) {
+                            result.match_count += count;
+                            matched = true;
+                        } else if !matcher.any {
+                            return None;
+                        }
+                        continue;
                     }
                     if (rule.negative && self.locations.incomplete) || !rule.test(haystack) {
                         if !matcher.any {
@@ -671,16 +990,13 @@ impl Document {
                                 continue;
                             }
                             result.match_count += 1;
-                            if ranges.len() < MAX_PREVIEWS {
-                                ranges.push(hit.range());
-                            }
+                            record(hit.range());
                         }
                     }
                 }
                 if !ranges.is_empty() {
-                    ranges.sort_by_key(|r| r.start);
                     if self.text != haystack && (!self.text.is_ascii() || !haystack.is_ascii()) {
-                        map_to_original(&self.text, &mut ranges, fold, regex);
+                        map_to_original(self.text, &mut ranges, fold, regex);
                     }
                     for range in ranges {
                         if result.previews.len() == MAX_PREVIEWS {
@@ -694,12 +1010,12 @@ impl Document {
                 Some(())
             })?;
         }
-        matched.then(|| (!result.previews.is_empty()).then(|| Box::new(result)))
+        matched.then(|| (result.match_count > 0).then(|| Box::new(result)))
     }
 
     fn excerpt(&self, range: Range<usize>) -> Preview {
         let prefix = &self.text[..range.start];
-        let loc = &self.locations;
+        let loc = self.locations;
         let location = if loc.image {
             "Image · OCR".to_owned()
         } else if !loc.cells.is_empty() {
@@ -730,7 +1046,10 @@ impl Document {
             } else {
                 ""
             };
-            format!("{label} {page}{method}")
+            loc.labels
+                .get(page.saturating_sub(1))
+                .cloned()
+                .unwrap_or_else(|| format!("{label} {page}{method}"))
         };
         let start = prefix.char_indices().rev().nth(59).map_or(0, |(i, _)| i);
         let hit = &self.text[range.clone()];

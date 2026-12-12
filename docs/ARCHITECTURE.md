@@ -8,7 +8,7 @@ The location picker requests fresh mount information on a worker when it opens. 
 
 Natural-language packs map a small vocabulary to the same query rules. Custom filters store editable rules and scan options without binding them to a folder. Saved searches keep the folders, parser input, language and mode too. The client resolves rolling dates at search time. Rust validates the request and compiles a single matcher shared by index and filesystem candidates.
 
-The scanner tracks a stack of open directories when folder totals are enabled. Each file contributes its size before matching. Each directory contributes its total to its parent once when the scanner leaves it. This requires a Thorough scan. A result limit stops the active provider and prevents starting additional roots.
+The scanner tracks a stack of open directories when folder totals are enabled. Each file contributes its size before matching. Each directory contributes its total to its parent once when the scanner leaves it. This requires a Thorough scan. For unranked queries a result limit stops the active provider and prevents starting additional roots.
 
 ## Local snapshots
 
@@ -18,11 +18,29 @@ Local searches require every selected root to be ready. Case folding, match logi
 
 A live preview runs only after a user edit and a configurable delay. It uses Local with a limit of at most 100 results. The client ignores messages for superseded job IDs. A backend mutex prevents overlapping previews from allocating simultaneous search pools or models. Enter uses the normal search mode and limit.
 
+### Document indexing when storage is limited
+
+A full sweep commits the filename catalog for each selected root first. A second pass streams paths in batches from the SQLite extension index. The reader checks current paths and file identity again, skips unchanged documents and commits text in batches of up to 64 documents or around 1 MiB. A single larger document is handled separately. A lower maximum page count for document writes reserves up to 4 MiB for metadata changes. If a text insert fills the database, the worker rolls back pending text and keeps the completed catalog available to searches and the file watcher. A metadata write can still fail if the filename catalog itself exceeds the budget.
+
+## Advanced document search
+
+The expression parser compiles folded terms once. Boolean branches contribute matching spans only when satisfied. Proximity matching advances word and phrase iterators in each direction without storing a complete list of occurrences. A heap merges successful branches in document order. Negative tests cannot rely on missing text in partially decoded documents.
+
+ZIP documents share one bounded text buffer with byte ranges and locations for each member. Matching and meaning queries evaluate members separately. A result row carries at most five original-text excerpts. The inspector requests further sets for just the selected file, checking its size, modification time and visibility. The same request can build a page-to-match map without growing the result list. A separate search within results submits the visible paths only. The backend rechecks scope, ancestor visibility and file metadata and never recursively expands folder hits. The frontend retains a single view to support Back.
+
 ## Document index and search by meaning
 
 The opt-in SQLite FTS5 index reuses extracted text by file identity, metadata and OCR language. Filesystem checks still control which documents appear in a search. One maintenance worker registers native folder notifications before sweeping the selected roots. A bounded event queue coalesces changes over 600 ms. Overflow requests a full refresh. The worker runs only while the app is open, skips OCR and never modifies originals.
 
-The optional multilingual pack uses a unigram tokenizer and 256-dimensional quantized Model2Vec vectors. A meaning query loads the token table and common rows, reads less frequent rows on demand and scores document passages by cosine similarity. The index can cache these passage vectors. A database trigger invalidates them when the corresponding document is removed or replaced. The client sorts returned matches by similarity. Exact text queries do not load the model.
+## Topic ranking and document comparison
+
+The Smart parser extracts explicit file, size and date constraints. The remaining topic becomes a content rule. It preserves quoted topic text and uses the same relative date templates as saved filters. The keyword scorer tracks up to 32 significant query tokens over a 32-word, 240-byte sliding window with offsets into the original UTF-8. A local dictionary joins equivalents and compounds in five languages. Exact normalized phrases rank first. Additional semantic evidence increases a lexical score without pushing it above one. Live Smart previews skip embedding.
+
+The optional Compact and Precision packs have the same pinned Model2Vec vocabulary and 256-dimensional vector space. Both use a 24.13 MiB lookup and token cache per loaded model. Rare token rows are read on demand. Compact stores scaled int8 weights. Precision retains float32 weights and reranks up to four shortlisted passages from their original text. Both first score cached int8 passage vectors by cosine similarity. A database trigger invalidates vectors when a document is removed or replaced. Exact text queries do not load a model.
+
+Find related documents validates source scope, visibility, file size and modification time. It samples up to 16 sections for a topic vector and retains the lowest 384 hashes for each of two sets, words and consecutive triples. The intersection and union are compared below the shared sampling cutoff. Similar wording also needs comparable document lengths. Candidate sets are discarded after each comparison. No permanent document fingerprints or pairwise comparison table are created.
+
+For a smaller explicit ranked result limit, a bounded heap keeps the strongest K rows. The engine sends progress while scanning and returns sorted batches on completion or cancellation. Live previews and the default 50,000-result safety ceiling keep streaming. The UI holds just one previous list for Back.
 
 ## Performance
 
@@ -40,10 +58,11 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked --release benchmark_sea
 cargo test --manifest-path src-tauri/Cargo.toml --locked --release benchmark_catalog -- --ignored --nocapture
 TAPP_BENCH_FILES=1000000 cargo test --manifest-path src-tauri/Cargo.toml --locked --release benchmark_catalog -- --ignored --nocapture
 cargo test --manifest-path src-tauri/Cargo.toml --locked --release benchmark_local_index -- --ignored --nocapture
+TAPP_MODEL=/absolute/path/compact.tappmodel TAPP_PRECISION_MODEL=/absolute/path/precision.tappmodel cargo test --manifest-path src-tauri/Cargo.toml --locked --release benchmark_smart -- --ignored --nocapture
 node --expose-gc scripts/benchmark-results.mjs
 ```
 
-`benchmark_catalog` creates 1,000 empty files per folder, builds the snapshot with a 2 GiB budget and checks counts for four queries. It reports build duration, database size and the median of five release-mode searches. For peak resident memory on macOS, run `/usr/bin/time -l` on the compiled test executable with `benchmark_catalog --ignored --nocapture` to exclude the compiler. `benchmark_local_index` compares four paths through the same 300 synthetic PDFs.
+`benchmark_catalog` creates 1,000 empty files per folder, builds the snapshot with a 2 GiB budget and checks counts for four queries. It reports build duration, database size and the median of five release-mode searches. For peak resident memory on macOS, run `/usr/bin/time -l` on the compiled test executable with `benchmark_catalog --ignored --nocapture` to exclude the compiler. `benchmark_local_index` compares direct scanning, cache creation, repeated scans, indexed phrases and indexed expressions on the same 300 synthetic PDFs.
 
 `benchmark_search` creates 50,000 temporary files in 200 folders, checks result counts and reports the median of five Thorough searches per case. It includes event serialization and excludes fixture creation, native indexes and the webview. The React benchmark sends 500 batches of 100 shuffled results over four seconds in jsdom. It verifies sorted samples and all exported paths. Heap growth is sampled during the run. Native rendering, disk I/O and IPC are excluded from the React measurement. Compare revisions on the same machine with the same filesystem, toolchain and settings.
 

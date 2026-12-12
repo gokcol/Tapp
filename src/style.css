@@ -431,7 +431,7 @@ dialog p { overflow-wrap: anywhere; color: var(--muted); font-size: calc(1rem - 
 .document-settings .dialog-actions { margin-top: 0; }
 .details .preview-location { overflow-wrap: anywhere; }
 
-.document-settings { width: min(500px, 94vw); padding-bottom: 0; }
+.document-settings { width: min(500px, 94vw); padding-bottom: 0; scroll-padding-bottom: 80px; }
 .document-settings .index-folders { margin: 10px 0; }
 .document-settings .auto-update { font-size: .96rem; }
 .document-settings .dialog-actions {

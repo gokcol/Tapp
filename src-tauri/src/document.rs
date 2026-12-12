@@ -28,7 +28,9 @@ pub(crate) fn check(cancel: &AtomicBool) -> Result<(), &'static str> {
 pub fn extract(data: &[u8], ext: &str, cancel: &AtomicBool) -> Result<String, &'static str> {
     check(cancel)?;
     let text = match ext {
-        "txt" | "md" | "markdown" | "csv" | "tsv" => decode(data, cancel)?.into_owned(),
+        "txt" | "md" | "markdown" | "csv" | "tsv" | "log" | "rst" | "json" => {
+            decode(data, cancel)?.into_owned()
+        }
         "docx" => docx(data, cancel)?,
         _ => return Err("unreadable"),
     };

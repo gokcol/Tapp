@@ -1,8 +1,8 @@
-# Tapp Find 1.7.0
+# Tapp Find 1.9.0
 
 **File & Content Search**
 
-[Version 1.7.0](docs/release-1.7.0.md) adds an optional local index for filenames, metadata and document text. Turn on live previews to see matches as you type. Filename and text searches work without a model. Formerly MyFind and Calico Sleuth.
+[Version 1.9.0](docs/release-1.9.0.md) combines multilingual keyword and semantic ranking, understands topic searches with metadata filters and finds related documents from a selected file. Smart works offline with optional model packs. Formerly MyFind and Calico Sleuth.
 
 A local desktop file finder for macOS, Windows, and Linux. Built with Rust, Tauri 2, React, and TypeScript.
 
@@ -34,42 +34,85 @@ Editing a rule inferred from the search text moves the criteria into explicit fi
 
 1. Pick a folder. Open the **Name** menu in the search box and choose **Content** or **Name + Content**.
 2. Type a phrase such as `annual budget` without surrounding quotes. Content scopes treat words like "PDF" and "last month" as text. Spaces in a phrase can match tabs and line breaks. Use **Add filter** to constrain the extension or modification date.
-3. Press **Enter**. Select a result to browse up to five highlighted excerpts under **Matches**, copy an excerpt, or switch to **Details** for file information. Compact rows keep excerpts in the inspector. **Filter results** narrows names and paths only.
+3. Press **Enter**. Select a result and open **Matches** to browse highlighted passages. Use the arrows for individual matches or move five at a time with **Previous** and **Next**. In long documents, use **Show matching pages** to jump directly to the first match on a PDF page. Slides and chapters have corresponding controls. Copy an excerpt or switch to **Details** for file information. Compact rows keep excerpts in the inspector. **Filter results** narrows names and paths only.
 
 **Name + Content** accepts a matching filename immediately. Choose **Content** to require a text match and see the excerpt. Under **Rules**, add **Text content** to combine phrases, fragments, whole words, comma-separated alternatives, exclusions or regular expressions with metadata. For example, use **Match all**, **Extension** is `pdf`, **Text content** contains phrase `annual budget` and **Text content** excludes `draft`. Use **Save as filter** to reuse the combination elsewhere.
 
 | Files | Searched text and location |
 | --- | --- |
 | PDF | Extractable text by page. Reading order, font encoding and line breaks can affect results. Enable OCR for pages without extractable text. |
-| DOCX | Word body paragraphs and tables, including words split across formatted runs. Headers, footers, embedded objects and legacy DOC files are outside the search. |
-| TXT, MD, MARKDOWN, CSV, TSV | Source text by line, including Markdown syntax and delimiters. UTF-8 or UTF-16 with a byte order mark. |
+| DOCX | Word body paragraphs and tables, including words split across formatted runs. Headers, footers and embedded objects are outside the search. |
+| DOC | Main body of unencrypted Word 97–2003 files. Older encodings and embedded objects may be unavailable. |
+| TXT, MD, MARKDOWN, CSV, TSV, LOG, RST, JSON | Source text by line, including Markdown syntax and delimiters. UTF-8 or UTF-16 with a byte order mark. |
 | XLSX, XLSM, XLS, ODS | Worksheet values by sheet name and cell address. Formula results depend on saved values. Number and date formatting may differ from the spreadsheet. Repeated ODS regions show the first coordinate. |
-| PPTX, PPSX, ODP | Text on slides, in presentation order. Embedded objects and speaker notes are outside the search. |
+| PPT, PPS, PPTX, PPSX, ODP | Text on slides, in presentation order. Embedded objects and speaker notes are outside the search. |
 | ODT | Paragraphs, headings and tables. |
 | HTML, HTM, XML | HTML text with scripts and styles skipped, or XML element text and CDATA. Markup is never executed. Locations refer to extracted text. |
+| EPUB | Chapters in the book's reading order. Encrypted content is skipped. |
+| RTF | Visible text and paragraph breaks. Embedded objects are skipped. |
+| EML, MSG | Message headers and the plain or HTML body. Attachments are skipped. MSG with only compressed RTF may provide just headers. |
+| ZIP | Supported documents inside one archive level. The result opens the archive. Each excerpt identifies its member and position. |
 | PNG, JPEG, BMP, WebP | Optional OCR with the selected recognition language. |
 
 **Hybrid** starts a direct scan and uses Spotlight or Windows Search to prioritize up to 128 candidates for suitable content queries. Every candidate still passes the same local checks. **Thorough** skips the OS index. Content rules temporarily switch **Fast** to **Hybrid**. Linux uses direct scanning for content. Folder totals still require **Thorough**. Under **Match all**, file attributes narrow the search before documents are read.
 
+#### Expressions and proximity
+
+Choose **Expression** in the search box, or choose **Rules → Text content → matches expression**. Use uppercase operators and double quotes around phrases. **Content** still searches for the literal phrase, including operator words.
+
+| Example | What it finds |
+| --- | --- |
+| `(invoice OR receipt) AND NOT draft` | Either whole word in a document without the word “draft” |
+| `"annual report" AND tax` | A phrase and another word anywhere in the same document |
+| `budget NEAR/10 tax` | Both words, in either order, with at most ten intervening words |
+| `"uçak bileti" NEAR/5 otel` | A Turkish phrase near a second term |
+
+Use explicit operators between terms. `NEAR/n` accepts two words or quoted phrases and distances from 0 to 1,000. It binds before `NOT`, then `AND`, then `OR`. Parentheses change the grouping. An expression can include up to 64 terms, 16 nesting levels and 8 KiB of input. Case, accents and Turkish casing follow the search settings. A negative-only match has no passage to highlight.
+
+**Search within results** checks just the visible paths, including any current result filter. Choose the scope, enter new text and select **Search results**. Matching folders never expand into an additional recursive search. **Back to results** restores the previous list and filter. Starting a new search replaces this temporary view. Local results stay local.
+
+**ZIP limits** apply to each archive. Each member is matched separately, so `AND` and `NEAR` cannot combine words from different files. Tapp Find reads up to 256 supported documents, 32 MiB of combined uncompressed member data and 16 MiB of extracted text. The reader skips nested ZIPs, hidden paths, links and encrypted members. It runs no OCR inside archives and writes no extracted files. Partial reads may give positive matches, and only complete documents enter the cache.
+
+#### Smart search
+
+Choose **Smart** and type `PDFs about security audits in Germany during the last two years`. Tapp Find shows editable rules for the topic, extension and modification window. The date checks the file timestamp. Germany is part of the topic, so a result can mention a different country. Use **Content** or a separate required text rule when a particular word must appear.
+
+The parser recognizes one format, one explicit size comparison and one date window in English, German, French, Spanish and Turkish. Set the search language to match the request. Double quotes protect topic text from interpretation. Saved searches recalculate relative periods when run. You can also choose **Smart** in **Search within results**.
+
+- Without a model, Smart ranks nearby terms and recognizes common equivalents across the five languages. The built-in dictionary covers 32 groups, including travel, invoices, security audits and some country names. Other topics depend on the actual words.
+- With a model, Smart also finds passages by meaning, including across languages. Exact wording gets the highest keyword score. The percentages show how strongly a passage matches the query. Smart keyword matching ignores case and accents.
+- Live Smart previews use keywords only. Press **Enter** to include meaning. For ranked searches with a smaller result limit, Tapp Find scans the scope before returning the best matches. The default 50,000-result ceiling and live preview limits still stop the scan early.
+
+#### Find related documents
+
+Select a supported document and choose **Find related documents** in Details. The search compares other documents in the original search folders, independently of the earlier query and result filter. It excludes the selected file and checks for changed metadata. Local searches stay in the local cache. For missing text, try Hybrid.
+
+**Similar text** filters the related list to documents with substantial wording overlap. This comparison is approximate. Verify the files before treating them as duplicates. ZIP archives can appear in the results, but cannot be the starting document. **Back to results** restores the earlier view, selection and filter.
+
 #### Search by meaning
 
-Download [Tapp-Find-Multilingual-v1.tappmodel](https://github.com/gokcol/Tapp/releases/download/v1.7.0/Tapp-Find-Multilingual-v1.tappmodel) once (140 MiB). Choose **Meaning → Index & OCR → Import model…** and select the file. The app checks its SHA-256 digest and stores a local copy. No network service is used during search.
+Download [Compact](https://github.com/gokcol/Tapp/releases/download/v1.9.0/Tapp-Find-Multilingual-v1.tappmodel) (140 MiB) or [Precision](https://github.com/gokcol/Tapp/releases/download/v1.9.0/Tapp-Find-Multilingual-Precision-v1.tappmodel) (505 MiB) once. Choose **Meaning → Index & OCR → Import model…** and select the file. The app checks its SHA-256 digest and stores a local copy. No network service is used during search.
 
 Enter a short description such as `travel expenses` or `seyahat masrafları`. You can also combine **Rules → Text content → is related to** with metadata filters. Review the excerpt and its location. The percentage measures similarity. Matches are approximate and can vary by language. Results are ranked within the configured result limit. Use **Content** for exact phrases, codes and names. Enabling the local index allows later queries to reuse passage vectors.
 
 The pack adapts [MinishLab's multilingual Model2Vec weights](https://huggingface.co/minishlab/potion-multilingual-128M/tree/73908c3438cf03b6a01bcb9611d62b23d0726f08) with [MIT attribution](docs/semantic-model-license.txt). To rebuild with Python 3.11+ and NumPy, place that revision's `tokenizer.json` and `model.safetensors` in a directory and run `python3 scripts/pack-semantic-model.py DIRECTORY Tapp-Find-Multilingual-v1.tappmodel`. The script validates both source digests.
+
+**Index & OCR → Offline model** offers three choices. **Automatic** prefers Compact when available. **Compact** uses the original 140 MiB pack. **Precision** uses an optional 505 MiB pack with the original 32-bit weights and rechecks up to four shortlisted passages per document or ZIP member. Both share a vocabulary and can reuse the same cached passage vectors. Precision can change close scores. The larger file does not guarantee better results.
+
+To build the Precision pack from the same verified source files, run `python3 scripts/pack-semantic-model.py --precision DIRECTORY Tapp-Find-Multilingual-Precision-v1.tappmodel`. Import the resulting file, choose the model and click **Apply**. Model files are stored separately from the index budget.
 
 #### Index & OCR
 
 Open **Index & OCR** below the query field. Indexing, automatic updates, live previews and OCR are off by default.
 
 1. Choose one or more folders. Enable **Local index** and select **Apply** to build a searchable snapshot. Open **Index & OCR** to see counts, database size and progress. If you used manual indexing before 1.7, click the refresh button beside each existing folder once to add filenames and metadata.
-2. When each folder shows **Ready**, choose **Local** from the search mode menu. All selected folders need a completed snapshot. Local checks matching paths and verifies file identity and permissions before reusing text. It skips missing or changed documents until they are refreshed. Use **Hybrid** for a fresh scan. Hybrid and Thorough can update cached text for opted-in folders as they search.
+2. When each folder shows **Ready**, its filename and metadata snapshot is available. Document indexing may still be running. Choose **Local** from the search mode menu. All selected folders need a completed snapshot. Local checks matching paths and verifies file identity and permissions before reusing text. It skips missing or changed documents until they are refreshed. Use **Hybrid** for a fresh scan. Hybrid and Thorough can update cached text for opted-in folders as they search.
 3. Optionally enable **Search as you type** and choose a delay of 200, 400 or 800 ms. Three or more characters trigger a Local preview of up to 100 matches. Editing the query cancels the previous preview. **Enter** runs the full search in your selected mode. Hidden items, package contents, trash and folder totals require a manual search.
 4. Enable **Update automatically** to refresh at launch and track file changes while Tapp Find is open. The background worker skips hidden items, package contents, trash, symlinks and OCR. For OCR, run a normal content scan in the chosen language before using cached results.
 
 **Managing the index**
 
+- Version 1.8 builds filenames and metadata before adding text. It reserves up to 4 MiB for filename changes. When the text budget fills, **Local** keeps searching the catalog and available text. Use **Hybrid** for complete document coverage within the supported limits. If an older unfinished index has too little room for filenames, use **Rebuild** after confirming that you want to discard that folder's cached data, narrow the scope, or increase storage.
 - **Pause indexing** suspends background work until you resume. **Pause** beside a folder turns off automatic updates for that folder. Click refresh to catch up after manual changes or a disconnected drive. **Rebuild** discards the folder's index and starts over after confirmation.
 - **Performance & exclusions** applies across indexed folders. One background worker can wait for five seconds without typing, clicking or scrolling in Tapp Find. Choose 1, 2 or 4 simultaneous document readers for searches, a 2–16 MiB SQLite cache target per connection and a 128–4,096 MiB database budget. Defaults are 2 readers, 4 MiB per connection and 512 MiB. These settings do not cap the memory of the entire app. Lowering the storage budget limits growth. Clearing the database reclaims space.
 - Exclude folder names such as `build, node_modules` and file patterns such as `*.tmp, draft-?.pdf`. Matching ignores case. `*` matches any sequence and `?` matches one character. Applying new exclusions refreshes enabled folders. Hybrid and Thorough can still find excluded files.
@@ -156,7 +199,7 @@ Run `cargo test --release --manifest-path src-tauri/Cargo.toml benchmark_documen
 
 ## Current boundaries
 
-Creation and access times depend on the filesystem. Hidden-item filtering checks dot-prefixed names and the native hidden flag on macOS and Windows. The app does not yet support nested Boolean groups, Finder tags or comments, Windows ACL filters or native drag-out. File deletion, renaming, Open With and Quick Look are outside this version. Windows standalone binaries are unsigned. Linux packages are built in CI.
+Creation and access times depend on the filesystem. Hidden-item filtering checks dot-prefixed names and the native hidden flag on macOS and Windows. The app does not yet support grouped metadata rules, Finder tags or comments, Windows ACL filters or native drag-out. File deletion, renaming, Open With and Quick Look are outside this version. Windows standalone binaries are unsigned. Linux packages are built in CI.
 
 ## Contributing
 

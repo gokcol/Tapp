@@ -5,6 +5,7 @@ mod windows_index;
 #[cfg(windows)]
 use windows_index::index;
 mod priority;
+mod ranked;
 use crate::matcher::{
     content::{DocumentScan, Matches},
     Matcher,
@@ -28,6 +29,15 @@ pub struct Rule {
 }
 #[derive(Clone, Deserialize)]
 pub struct Query {
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub live_preview: bool,
+    #[serde(default)]
+    pub related: Option<FileEntry>,
+    // An explicit empty selection should never turn into a filesystem walk.
+    #[serde(default)]
+    pub within: Option<Vec<String>>,
     #[serde(default)]
     pub local_index: bool,
     #[serde(default)]
@@ -56,6 +66,21 @@ pub struct Query {
     pub language: String,
 }
 const MAX_RESULTS: usize = 50_000;
+
+impl Query {
+    // The default safety ceiling and interactive previews must still stop
+    // early. A smaller user-selected limit requests the best K over the scan.
+    pub(crate) fn ranked_limit(&self) -> bool {
+        !self.live_preview
+            && self.result_limit < MAX_RESULTS
+            && (self.related.is_some()
+                || self
+                    .rules
+                    .iter()
+                    .any(|r| matches!(r.op.as_str(), "smart" | "semantic")))
+    }
+}
+
 fn default_limit() -> usize {
     MAX_RESULTS
 }
@@ -79,7 +104,35 @@ pub struct FileEntry {
 pub(crate) fn millis(t: SystemTime) -> u64 {
     t.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
 }
+#[cfg(test)]
 pub fn validate(q: &Query) -> Result<Matcher, String> {
+    prepare(q, &AtomicBool::new(false))
+}
+pub(crate) fn prepare(q: &Query, cancel: &AtomicBool) -> Result<Matcher, String> {
+    if !matches!(q.model.as_str(), "" | "auto" | "compact" | "precision") {
+        return Err("Choose an available offline model.".into());
+    }
+    if q.related.is_some()
+        && (!q.rules.is_empty()
+            || q.within.is_some()
+            || q.calculate_folder_sizes
+            || q.any
+            || !matches!(q.mode.as_str(), "local" | "thorough"))
+    {
+        return Err("Choose a single source document and a direct or local search.".into());
+    }
+    if let Some(paths) = &q.within {
+        if paths.len() > MAX_RESULTS
+            || paths.iter().map(String::len).sum::<usize>() > 32 * 1024 * 1024
+        {
+            return Err("Narrow the result list before searching within it.".into());
+        }
+        if q.calculate_folder_sizes || !matches!(q.mode.as_str(), "thorough" | "local") {
+            return Err(
+                "Use a direct or local search without folder totals within results.".into(),
+            );
+        }
+    }
     if q.roots.is_empty() {
         return Err("Choose at least one folder".into());
     }
@@ -89,7 +142,8 @@ pub fn validate(q: &Query) -> Result<Matcher, String> {
     for r in &q.roots {
         if !Path::new(r).is_absolute()
             || !Path::new(r).is_dir()
-            || (q.mode == "local" && Path::new(r).is_symlink())
+            || ((q.mode == "local" || q.within.is_some() || q.related.is_some())
+                && Path::new(r).is_symlink())
         {
             return Err(format!("Folder is not available: {r}"));
         }
@@ -111,7 +165,20 @@ pub fn validate(q: &Query) -> Result<Matcher, String> {
     if q.mode == "local" {
         crate::matcher::content::local::catalog::check_ready(q)?;
     }
-    let matcher = Matcher::compile(q)?;
+    let mut matcher = Matcher::compile(q)?;
+    if let Some(seed) = &q.related {
+        let path = Path::new(&seed.path);
+        let meta = result_metadata(q, path, &matcher, &mut HashMap::new())
+            .filter(|m| {
+                m.is_file()
+                    && m.len() == seed.size
+                    && m.modified().map(millis).unwrap_or(0) == seed.modified
+            })
+            .ok_or(
+                "The selected document changed or is outside the current folders. Search again.",
+            )?;
+        matcher.use_reference(q, path, &meta, cancel)?;
+    }
     if matcher.has_content() && q.mode == "fast" {
         return Err("Choose Hybrid or Thorough for content search.".into());
     }
@@ -571,6 +638,68 @@ fn overlapping_roots(roots: &[String]) -> bool {
     paths.windows(2).any(|pair| pair[1].starts_with(pair[0]))
 }
 
+// Recheck the original scope and visibility before reopening a displayed path.
+// Folder hits are candidates themselves, never new roots for a directory walk.
+fn result_metadata(
+    q: &Query,
+    path: &Path,
+    matcher: &Matcher,
+    cache: &mut HashMap<PathBuf, bool>,
+) -> Option<Metadata> {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+    {
+        return None;
+    }
+    let root = q
+        .roots
+        .iter()
+        .map(Path::new)
+        .filter(|p| path.starts_with(p))
+        .max_by_key(|p| p.as_os_str().len())?;
+    if path.strip_prefix(root).ok()?.components().count() > q.max_depth
+        || system_tree(root, path)
+        || (path != root && !visible_parents(path, root, q, cache))
+    {
+        return None;
+    }
+    let meta = path.symlink_metadata().ok()?;
+    if path != root && excluded(path, &meta, q)
+        || (q.mode == "local"
+            && (meta.is_symlink() || matcher.excluded_from_index(path, meta.is_dir())))
+    {
+        return None;
+    }
+    Some(meta)
+}
+
+pub(crate) fn match_page(
+    mut q: Query,
+    file: &FileEntry,
+    offset: usize,
+    cancel: &AtomicBool,
+) -> Result<Box<Matches>, String> {
+    const STALE: &str = "This file or its matches changed. Run the search again.";
+    q.result_limit = 1;
+    if q.roots.iter().any(|r| Path::new(r).is_symlink()) {
+        return Err(STALE.into());
+    }
+    let matcher = prepare(&q, cancel)?;
+    let path = Path::new(&file.path);
+    let meta = result_metadata(&q, path, &matcher, &mut HashMap::new()).ok_or(STALE)?;
+    if !meta.is_file()
+        || meta.len() != file.size
+        || meta.modified().map(millis).unwrap_or(0) != file.modified
+    {
+        return Err(STALE.into());
+    }
+    let mut scan = DocumentScan::new(&matcher, cancel, false, &q);
+    scan.match_page(path, &meta, offset)
+        .ok_or_else(|| STALE.into())
+}
+
 pub fn run(
     q: Query,
     matcher: Matcher,
@@ -578,6 +707,10 @@ pub fn run(
     mut emit: impl FnMut(SearchEvent<'_>),
 ) {
     let overlaps = overlapping_roots(&q.roots);
+    let mut ranked = q.ranked_limit().then(|| ranked::TopK::new(q.result_limit));
+    // A ranking scan can cover millions of matches. Its heap deduplicates
+    // retained rows, so never retain every processed document path as well.
+    let track_documents = overlaps && ranked.is_none();
     let mut seen = HashSet::<Box<str>>::new();
     let mut batch = Vec::with_capacity(FIRST_BATCH);
     let mut scanned = 0usize;
@@ -586,6 +719,18 @@ pub fn run(
     let start = Instant::now();
     let mut tick = start;
     let mut warnings = Vec::new();
+    if matcher.keyword_fallback() {
+        warnings.push(
+            if q.related.is_some() {
+                "Using text similarity only."
+            } else if q.live_preview {
+                "Keyword preview."
+            } else {
+                "Using multilingual keywords only. Add a model in Index & OCR for meaning."
+            }
+            .into(),
+        );
+    }
     let mut reused = 0;
     {
         let mut threshold = if matcher.has_content() {
@@ -595,12 +740,16 @@ pub fn run(
         };
         let mut visit = |file: Option<FileEntry>, source: &'static str| {
             scanned += 1;
+            let first_ranked = ranked.is_some() && count == 0 && file.is_some();
             if let Some(file) = file {
                 // A walk visits each path once. Retain only paths that could
                 // be encountered again in a second root or another provider.
                 // Distinct non-UTF-8 paths may share the same display string.
                 let remember = source == "index" || overlaps || file.path.contains('\u{fffd}');
-                if seen.is_empty() || !seen.contains(file.path.as_str()) {
+                if let Some(top) = &mut ranked {
+                    top.push(file, remember);
+                    count = top.len();
+                } else if seen.is_empty() || !seen.contains(file.path.as_str()) {
                     if remember {
                         seen.insert(file.path.as_str().into());
                     }
@@ -608,11 +757,18 @@ pub fn run(
                     count += 1;
                 }
             }
-            if batch.len() >= threshold || tick.elapsed() >= Duration::from_millis(100) {
+            if first_ranked
+                || batch.len() >= threshold
+                || tick.elapsed() >= Duration::from_millis(100)
+            {
                 emit(SearchEvent::Batch {
                     rows: &batch,
                     scanned,
-                    source,
+                    source: if ranked.is_some() {
+                        "ranking matches"
+                    } else {
+                        source
+                    },
                 });
                 if !batch.is_empty() {
                     threshold = MAX_BATCH;
@@ -620,11 +776,44 @@ pub fn run(
                 batch.clear();
                 tick = Instant::now();
             }
-            count < q.result_limit
+            if ranked.is_some() {
+                !cancel.load(Ordering::Relaxed)
+            } else {
+                count < q.result_limit
+            }
         };
         let mut more = true;
-        if q.mode == "local" {
-            let mut documents = DocumentScan::new(&matcher, &cancel, overlaps, &q);
+        if let Some(paths) = &q.within {
+            let mut documents = DocumentScan::new(&matcher, &cancel, false, &q);
+            let mut dirs = HashMap::new();
+            let mut checked = HashSet::new();
+            let mut emit_subset = |file, _source: &'static str| visit(file, "previous results");
+            for name in paths {
+                if cancel.load(Ordering::Relaxed) || !more {
+                    break;
+                }
+                let path = Path::new(name);
+                if !checked.insert(path) {
+                    continue;
+                }
+                if !matcher.could_match_path(path) {
+                    more = emit_subset(None, "previous results");
+                    continue;
+                }
+                let Some(meta) = result_metadata(&q, path, &matcher, &mut dirs) else {
+                    skipped += 1;
+                    continue;
+                };
+                more = documents.visit(path, &meta, None, true, &mut emit_subset);
+            }
+            if more && !cancel.load(Ordering::Relaxed) {
+                documents.flush(&mut emit_subset);
+            }
+            reused = documents.finish(&mut warnings);
+            warnings.extend(documents.warnings());
+            more = false;
+        } else if q.mode == "local" {
+            let mut documents = DocumentScan::new(&matcher, &cancel, track_documents, &q);
             let mut visible = HashMap::new();
             let mut previous = None::<PathBuf>;
             let mut emit_local = |row, _source: &'static str| visit(row, "local index");
@@ -680,7 +869,7 @@ pub fn run(
             }
         }
         if !matches!(q.mode.as_str(), "fast" | "local") && more {
-            let mut documents = DocumentScan::new(&matcher, &cancel, overlaps, &q);
+            let mut documents = DocumentScan::new(&matcher, &cancel, track_documents, &q);
             for root in &q.roots {
                 if !scan(
                     Path::new(root),
@@ -697,6 +886,24 @@ pub fn run(
             warnings.extend(documents.warnings());
         }
     }
+    // On cancellation, publish the best matches from the completed work too.
+    let limited = if let Some(top) = ranked {
+        let limited = top.truncated();
+        for row in top.sorted() {
+            batch.push(row);
+            if batch.len() == MAX_BATCH {
+                emit(SearchEvent::Batch {
+                    rows: &batch,
+                    scanned,
+                    source: "finished",
+                });
+                batch.clear();
+            }
+        }
+        limited
+    } else {
+        count >= q.result_limit
+    };
     if !batch.is_empty() {
         emit(SearchEvent::Batch {
             rows: &batch,
@@ -709,7 +916,7 @@ pub fn run(
         skipped,
         count,
         cancelled: cancel.load(Ordering::Relaxed),
-        limited: count >= q.result_limit,
+        limited,
         reused,
         seconds: start.elapsed().as_secs_f64(),
         warnings,
@@ -717,11 +924,16 @@ pub fn run(
 }
 #[cfg(test)]
 mod tests {
+    mod advanced;
     mod catalog;
     mod documents;
     use super::*;
-    fn query(root: String) -> Query {
+    pub(super) fn query(root: String) -> Query {
         Query {
+            live_preview: false,
+            within: None,
+            related: None,
+            model: String::new(),
             roots: vec![root],
             local_index: false,
             policy: Default::default(),
@@ -753,7 +965,7 @@ mod tests {
         q.case_sensitive = case;
         Matcher::compile(&q).unwrap().matches(f)
     }
-    fn collect(q: Query) -> (Vec<serde_json::Value>, serde_json::Value) {
+    pub(super) fn collect(q: Query) -> (Vec<serde_json::Value>, serde_json::Value) {
         let mut rows = Vec::new();
         let mut done = serde_json::Value::Null;
         run(q, Arc::new(AtomicBool::new(false)), |event| {

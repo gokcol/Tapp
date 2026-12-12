@@ -5,12 +5,22 @@ import type { Rule } from './components/SearchTools';
 // editor remain ordinary timestamp rules. 'week' is the 1.0 preview shortcut.
 type RelativeBound = { field: string; op: string; period: 'week' | 'month' };
 export type FilterRule = Rule | RelativeBound | 'week';
-export const searchScopes = { name: 'Name', content: 'Content', name_or_content: 'Name + Content', meaning: 'Meaning' };
-export const contentFormats = 'PDF, DOCX, TXT, Markdown, CSV, Excel, PowerPoint, OpenDocument, HTML and XML';
+export const searchScopes = { name: 'Name', content: 'Content', name_or_content: 'Name + Content', meaning: 'Meaning', expression: 'Expression', smart: 'Smart' };
+export const contentFormats = 'PDF, Word, text, Markdown, CSV, Excel, PowerPoint, OpenDocument, HTML, XML, RTF, EPUB, EML, MSG and ZIP';
 export type SearchScope = keyof typeof searchScopes;
 
 export function isContentField(field: string) {
-  return field === 'content' || field === 'name_or_content' || field === 'meaning';
+  return field === 'content' || field === 'name_or_content' || field === 'meaning' || field === 'expression' || field === 'smart';
+}
+
+export const expressionHelp = 'Use AND, OR, NOT and parentheses. Quote phrases. Use NEAR/10 for up to ten words between terms, in either order.';
+
+export function scopeRule(scope: SearchScope, value: string): Rule {
+  if (scope === 'smart') return { field: 'content', op: 'smart', value };
+  if (scope === 'expression' || scope === 'meaning') {
+    return { field: 'content', op: scope === 'expression' ? 'expression' : 'semantic', value };
+  }
+  return { field: scope, op: 'contains', value };
 }
 
 export type RuleOptions = {

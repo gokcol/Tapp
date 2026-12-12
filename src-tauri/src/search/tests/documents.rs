@@ -521,7 +521,20 @@ fn benchmark_local_index() {
     }
     let mut q = request(&root, "annual budget");
     q.index_file = Some(dir.path().join("db"));
-    for (scenario, iterations) in [("direct", 5), ("build", 1), ("repeated", 5), ("local", 5)] {
+    for (scenario, iterations) in [
+        ("direct", 5),
+        ("build", 1),
+        ("repeated", 5),
+        ("local", 5),
+        ("local expression", 5),
+    ] {
+        if scenario == "local expression" {
+            q.rules[0] = rule(
+                "content",
+                "expression",
+                "(annual NEAR/3 budget) AND NOT draft",
+            );
+        }
         if scenario == "local" {
             crate::matcher::content::maintenance::build_fixture(
                 q.index_file.as_ref().unwrap(),
@@ -541,7 +554,7 @@ fn benchmark_local_index() {
                 done["reused"],
                 match scenario {
                     "repeated" => 300,
-                    "local" => 30,
+                    "local" | "local expression" => 30,
                     _ => 0,
                 },
                 "{done}"
@@ -565,24 +578,40 @@ fn desktop_formats() {
     q.index_file = Some(dir.path().join("db"));
     q.local_index = true;
     q.ocr_language = "eng".into();
+    let locations = [
+        ("xls", "Balance · AA32"),
+        ("xlsx", "Balance · AA32"),
+        ("ods", "Balance · AA32"),
+        ("ppt", "Slide 2"),
+        ("pptx", "Slide 2"),
+        ("odp", "Slide 2"),
+        ("pdf", "Page 2 · OCR"),
+        ("png", "Image · OCR"),
+        ("doc", "Paragraph 1"),
+        ("html", "Paragraph 1"),
+        ("odt", "Paragraph 1"),
+        ("txt", "Line 1"),
+        ("xml", "Line 1"),
+        ("rtf", "Line 2"),
+        ("eml", "Line 3"),
+        ("epub", "Chapter 2"),
+        ("zip", "slides/sample.ppt · Slide 2"),
+    ];
     for i in 0..2 {
         q.mode = "hybrid".into();
         let (rows, done) = collect(q.clone());
+        let mut expected = std::collections::BTreeMap::from(locations);
         for row in &rows {
-            let expected = match row["extension"].as_str().unwrap() {
-                "xls" | "xlsx" | "ods" => "Balance · AA32",
-                "pptx" | "odp" => "Slide 2",
-                "pdf" => "Page 2 · OCR",
-                "png" => "Image · OCR",
-                "html" | "odt" => "Paragraph 1",
-                "txt" | "xml" => "Line 1",
-                _ => panic!("Unexpected fixture"),
-            };
-            assert_eq!(row["previews"][0]["location"], expected);
+            let ext = row["extension"].as_str().unwrap();
+            let location = expected
+                .remove(ext)
+                .unwrap_or_else(|| panic!("Unexpected {ext}"));
+            assert_eq!(row["previews"][0]["location"], location, "{ext}");
+            assert_eq!(row["match_count"], 1, "{ext}");
         }
         eprintln!("{done}");
-        assert_eq!(rows.len(), 11);
-        assert_eq!(done["reused"], i * 11);
+        assert!(expected.is_empty(), "Missing formats {expected:?}");
+        assert_eq!(done["reused"], i * locations.len());
     }
 }
 
@@ -656,4 +685,209 @@ fn semantic_scan_reuses_vectors_and_refreshes_edited_text() {
     assert!(collect(q.clone()).0.is_empty());
     q.any = true;
     assert_eq!(collect(q).0.len(), 300);
+}
+
+#[test]
+fn inspect_multiple_pdf_pages_by_hit_offset() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("many.pdf");
+    pdf(&path, &["Tax tax tax tax tax", "Skipped", "Tax", "Tax"]);
+    let mut q = request(d.path(), "tax");
+    for op in ["contains", "expression"] {
+        q.rules[0].op = op.into();
+        let row = collect(q.clone()).0.remove(0);
+        assert!(row.get("page_hits").is_none());
+        let file = serde_json::from_value(row).unwrap();
+        let batch = match_page(q.clone(), &file, 5, &AtomicBool::new(false)).unwrap();
+        let batch = serde_json::to_value(batch).unwrap();
+        assert_eq!(batch["page_hits"], serde_json::json!({"1":0,"3":5,"4":6}));
+        assert_eq!(batch["previews"][0]["location"], "Page 3");
+    }
+}
+
+#[test]
+fn smart_topics_work_across_languages_and_obey_metadata_before_and_after_indexing() {
+    let _guard = crate::matcher::content::local::TEST_INDEX.lock().unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("docs");
+    fs::create_dir(&root).unwrap();
+    let topic = "information security audits conducted in Germany";
+    for (name, text) in [
+        ("english.txt", topic),
+        ("de.txt", "Informationssicherheitsaudits in Deutschland"),
+        ("tr.txt", "Almanya bilgi güvenliği denetimleri"),
+        ("fr.txt", "Audits de sécurité de l’information en Allemagne"),
+        (
+            "es.txt",
+            "Auditorías de seguridad de la información en Alemania",
+        ),
+        ("other.txt", "Pruning trees for the summer"),
+        ("excluded.md", topic),
+    ] {
+        fs::write(root.join(name), text).unwrap();
+    }
+    let mut q = request(&root, topic);
+    q.rules[0].op = "smart".into();
+    q.rules.push(rule("extension", "equals", "txt"));
+    q.rules.push(rule(
+        "modified",
+        "within",
+        &format!("0,{}", millis(SystemTime::now()) + 2000),
+    ));
+    let db = d.path().join("db");
+    for cached in [false, true] {
+        if cached {
+            crate::matcher::content::maintenance::build_fixture(
+                &db,
+                std::slice::from_ref(&root),
+                q.policy.clone(),
+            );
+            q.index_file = Some(db.clone());
+            q.local_index = true;
+            q.mode = "local".into();
+        }
+        let (rows, done) = collect(q.clone());
+        assert_eq!(rows.len(), 5, "{done} {rows:?}");
+        assert_eq!(done["reused"], if cached { 5 + 1 } else { 0 });
+        let en = rows.iter().find(|r| r["name"] == "english.txt").unwrap();
+        assert_eq!(en["similarity"], 1.0);
+        assert_eq!(en["previews"][0]["hit"], topic);
+        assert!(rows
+            .iter()
+            .all(|r| r["extension"] == "txt" && r["similarity"].as_f64().unwrap() > 0.));
+    }
+}
+
+#[test]
+fn related_search_validates_the_seed_and_keeps_local_reads_inside_the_cache() {
+    let _guard = crate::matcher::content::local::TEST_INDEX.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("docs");
+    fs::create_dir(&root).unwrap();
+    let seed = root.join("seed.txt");
+    let copy = root.join("edited.md");
+    let text =
+        "Annual finance report for travel expenses across central Europe by rail and car in summer";
+    fs::write(&seed, text).unwrap();
+    fs::write(&copy, text.replace("summer", "winter")).unwrap();
+    fs::write(
+        root.join("unrelated.txt"),
+        "The library opened an exhibition",
+    )
+    .unwrap();
+    let mut q = query(root.to_str().unwrap().into());
+    q.related = Some(entry(&seed, &seed.metadata().unwrap()));
+    let db = dir.path().join("db");
+    for local in [false, true] {
+        if local {
+            crate::matcher::content::maintenance::build_fixture(
+                &db,
+                std::slice::from_ref(&root),
+                q.policy.clone(),
+            );
+            q.mode = "local".into();
+            q.local_index = true;
+            q.index_file = Some(db.clone());
+        }
+        let (rows, done) = collect(q.clone());
+        assert_eq!(rows.len(), 1, "{done} {rows:?}");
+        assert_eq!(rows[0]["name"], "edited.md");
+        assert_eq!(rows[0]["similar_text"], true);
+        assert!(rows[0]["previews"][0]["location"]
+            .as_str()
+            .unwrap()
+            .starts_with("Similar text"));
+    }
+    fs::write(&seed, "A different document entirely").unwrap();
+    assert!(validate(&q).is_err());
+    q.related = Some(entry(&seed, &seed.metadata().unwrap()));
+    assert!(validate(&q).unwrap_err().contains("cache"));
+    q.mode = "thorough".into();
+    q.local_index = false;
+    let outside = dir.path().join("outside.txt");
+    fs::write(&outside, text).unwrap();
+    q.related = Some(entry(&outside, &outside.metadata().unwrap()));
+    assert!(validate(&q).is_err());
+    q.related = None;
+    q.model = "custom".into();
+    assert!(validate(&q).is_err());
+}
+
+#[test]
+#[ignore = "requires both offline packs"]
+fn benchmark_smart_ranking_and_related_files() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("docs");
+    fs::create_dir(&root).unwrap();
+    let topic = "car maintenance";
+    let mut q = request(&root, topic);
+    q.rules[0].op = "smart".into();
+    for (src, dst) in [
+        ("TAPP_MODEL", "multilingual-v1.tappmodel"),
+        (
+            "TAPP_PRECISION_MODEL",
+            "multilingual-precision-v1.tappmodel",
+        ),
+    ] {
+        let src = PathBuf::from(std::env::var_os(src).unwrap());
+        fs::copy(src, d.path().join(dst)).unwrap();
+    }
+    for i in 0..300 {
+        let text = match i % 10 {
+            0 => topic,
+            1 => "Automobile repairs and vehicle servicing",
+            2 => "Fahrzeug Wartung",
+            _ => "How to prune fruit trees in winter",
+        };
+        fs::write(root.join(format!("{i}.txt")), text).unwrap();
+    }
+    let db = d.path().join("db");
+    crate::matcher::content::maintenance::build_fixture(
+        &db,
+        std::slice::from_ref(&root),
+        q.policy.clone(),
+    );
+    q.index_file = Some(db.clone());
+    q.local_index = true;
+    q.mode = "local".into();
+    for choice in ["compact", "precision"] {
+        q.model = choice.into();
+        let mut elapsed = vec![];
+        for i in 0..6 {
+            let start = Instant::now();
+            let (rows, done) = collect(q.clone());
+            if i > 0 {
+                elapsed.push(start.elapsed())
+            }
+            assert_eq!(rows.len(), 90, "{done}");
+            assert_eq!(done["reused"], 300);
+            let score = |name: &str| {
+                rows.iter().find(|r| r["name"] == name).unwrap()["similarity"]
+                    .as_f64()
+                    .unwrap()
+            };
+            assert!(score("0.txt") > score("1.txt") && score("0.txt") > score("2.txt"));
+            assert!(rows.iter().any(|r| r["previews"][0]["location"]
+                .as_str()
+                .unwrap()
+                .starts_with("Words + meaning")));
+        }
+        elapsed.sort();
+        eprintln!(
+            "300 documents, 90 Smart matches · {choice}: {:?}",
+            elapsed[2]
+        );
+        let mut related = q.clone();
+        let path = root.join("1.txt");
+        related.related = Some(entry(&path, &path.metadata().unwrap()));
+        related.rules.clear();
+        let (rows, done) = collect(related);
+        assert_eq!(
+            rows.iter().filter(|r| r["similar_text"] == true).count(),
+            29,
+            "{done}"
+        );
+        assert!(rows.iter().any(|r| r["name"] == "0.txt"));
+        assert!(rows.iter().all(|r| r["name"] != "1.txt"));
+    }
 }

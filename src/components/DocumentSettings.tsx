@@ -25,7 +25,7 @@ export function DocumentSettings({ roots, indexed, folders, watching, language, 
   const [confirm, setConfirm] = useState('');
   const [message, setMessage] = useState('');
   const [working, setWorking] = useState(false);
-  const [model, setModel] = useState(false);
+  const [packs, setPacks] = useState({ compact: false, precision: false });
   const [stats, setStats] = useState<Progress>();
   useEffect(() => {
     let active = true;
@@ -35,7 +35,7 @@ export function DocumentSettings({ roots, indexed, folders, watching, language, 
         if (!value.languages.includes(language)) setOcr('');
       }
     }).catch(e => { if (active) setMessage(String(e)); });
-    invoke<boolean>('model_installed').then(ok => { if (active) setModel(!!ok); }).catch(e => setMessage(String(e)));
+    invoke<typeof packs>('model_packs').then(data => { if (active && data) setPacks(data); }).catch(e => setMessage(String(e)));
     const poll = () => invoke<Progress>('index_status').then(p => {
       if (active) setStats(p);
     }).catch(e => { if (active) setMessage(String(e)); });
@@ -82,7 +82,12 @@ export function DocumentSettings({ roots, indexed, folders, watching, language, 
   function importPack() {
     run(async () => {
       const source = await open({ multiple: false, directory: false, filters: [{ name: 'Tapp Find model', extensions: ['tappmodel'] }] });
-      if (source) { await invoke('import_model', { source }); setModel(true); }
+      if (source) {
+        const model = await invoke<'compact' | 'precision'>('import_model', { source });
+        setPacks(current => ({ ...current, [model]: true }));
+        setOptions(current => ({ ...current, model }));
+        setMessage('Model verified. Choose Apply to use it.');
+      }
     });
   }
 
@@ -97,7 +102,7 @@ export function DocumentSettings({ roots, indexed, folders, watching, language, 
         <input type="checkbox" aria-label="Update automatically" checked={auto} disabled={working}
           onChange={e => setAuto(e.target.checked)} /></label>}
       <p>{index && auto ? 'Build a local snapshot and track file changes while the app is open. Background indexing skips OCR, hidden items, packages, links and trash.' :
-        'Enable to build an index of visible filenames, metadata and supported document text. Choose Local for indexed results or Hybrid for a fresh scan.'}</p>
+        'Index visible filenames and metadata first, then supported document text. Choose Local for indexed results or Hybrid for a fresh scan.'}</p>
       <p>Paths, text and search vectors are stored unencrypted on this device. Switching off indexing keeps existing data.</p>
       <label className="live-setting">Search as you type
         <select aria-label="Search as you type" value={options.live}
@@ -118,7 +123,9 @@ export function DocumentSettings({ roots, indexed, folders, watching, language, 
       </div>}
       {folders.length > 0 && <div className="managed-folders">
         {folders.map(path => <div key={path} className="managed-path">
-          <Folder /><span title={path}>{path}<small>{(watching.includes(path) ? 'Automatic' : 'Manual') + (stats?.ready?.includes(path) ? ' · Ready' : ' · Refresh to build')}</small></span>
+          <Folder /><span title={path}>{path}<small>{(watching.includes(path) ? 'Automatic' : 'Manual') + (stats?.ready?.includes(path)
+            ? (stats.running ? ' · Filenames ready' : ' · Ready')
+            : (stats?.running ? ' · Building' : ' · Refresh to build'))}</small></span>
           {watching.includes(path) && <button disabled={working} onClick={() => manage('pause', path)}>Pause</button>}
           <button title="Refresh now" aria-label={'Refresh ' + path} disabled={working} onClick={() => manage('refresh', path)}><RefreshCw /></button>
           <button title="Discard and rebuild this folder’s index" aria-label={'Rebuild ' + path} disabled={working}
@@ -139,7 +146,7 @@ export function DocumentSettings({ roots, indexed, folders, watching, language, 
             {limits[key].map(n => <option key={n} value={n}>{n}{key === 'workers' ? '' : ' MiB'}</option>)}
           </select>
         </label>)}
-        <p>One background worker. Fewer document readers reduce peak memory. Lowering the storage budget limits growth. Clear the index to reclaim space.</p>
+        <p>One worker builds filenames first. If the text cache fills, search uncached documents with Hybrid. Fewer document readers reduce peak memory. Clear the index to reclaim space.</p>
         <label>Exclude folder names<input type="text" maxLength={1000} value={options.folders} placeholder="build, node_modules"
           onChange={e => setOptions({ ...options, folders: e.target.value })} /></label>
         <label>Exclude file patterns<input type="text" maxLength={1000} value={options.patterns} placeholder="*.tmp, *.bak, draft-?.pdf"
@@ -151,11 +158,18 @@ export function DocumentSettings({ roots, indexed, folders, watching, language, 
       {message && <p role="status">{message}</p>}
     </section>
     <section>
-      <label><Brain />Search by meaning</label>
-      {model ? <p><Check />Multilingual model installed · offline</p> : <>
-        <p>Download Tapp-Find-Multilingual-v1.tappmodel from the GitHub release. Import it once to search for related passages in multiple languages.</p>
-        <button className="secondary" disabled={working} onClick={importPack}>Import model…</button>
-      </>}
+      <label><Brain />Offline model
+        <select aria-label="Offline model" value={options.model} onChange={e => setOptions({ ...options, model: e.target.value })}>
+          <option value="auto">Automatic</option>
+          <option value="compact" disabled={!packs.compact}>Compact · 140 MiB</option>
+          <option value="precision" disabled={!packs.precision}>Precision · 505 MiB</option>
+        </select>
+      </label>
+      {packs.compact || packs.precision ? <>
+        <p><Check />Installed · {[packs.compact && 'Compact', packs.precision && 'Precision'].filter(Boolean).join(' and ')}</p>
+        <p>Automatic prefers Compact. Precision compares the best passages again using full-precision weights.</p>
+      </> : <p>Smart uses multilingual keywords. Import a Tapp Find model to add meaning and cross-language matches offline.</p>}
+      <button className="secondary" disabled={working} onClick={importPack}>Import model…</button>
     </section>
     <section>
       <label><ScanText />Text recognition

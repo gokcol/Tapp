@@ -8,7 +8,7 @@ export type MatchPreview = { before: string; hit: string; after: string; locatio
 export type FileRow = {
   name: string; path: string; extension: string; kind: string; size: number;
   modified: number; created: number | null; accessed: number | null;
-  previews?: MatchPreview[]; match_count?: number; similarity?: number;
+  previews?: MatchPreview[]; match_count?: number; similarity?: number; similar_text?: boolean;
 };
 export type FileActions = {
   onOpen: (path: string) => Promise<void>;
@@ -37,8 +37,8 @@ function iconFor(file: FileRow) {
   if (ext === 'pdf') return [FileText, 'pdf'] as const;
   if (/^(png|jpe?g|webp|heic|tiff?|gif|svg|bmp|avif|raw)$/.test(ext)) return [FileImage, 'picture'] as const;
   if (/^(csv|tsv|xlsx?|xlsm|ods|numbers)$/.test(ext)) return [FileSpreadsheet, 'sheet'] as const;
-  if (/^(pptx?|ppsx|odp)$/.test(ext)) return [Presentation, 'text'] as const;
-  if (/^(txt|rtf|md|markdown|docx?|odt|pages)$/.test(ext)) return [FileText, 'text'] as const;
+  if (/^(pptx?|ppsx?|odp)$/.test(ext)) return [Presentation, 'text'] as const;
+  if (/^(txt|rtf|md|markdown|docx?|odt|pages|epub|eml|msg|log|rst)$/.test(ext)) return [FileText, 'text'] as const;
   if (/^(zip|rar|tar|gz|7z|bz2|xz)$/.test(ext)) return [FileArchive, 'archive'] as const;
   if (/^(mp3|wav|ogg|flac|m4a|aac)$/.test(ext)) return [FileAudio2, 'media'] as const;
   if (/^(mp4|mov|m4v|avi|webm|mkv)$/.test(ext)) return [FileVideo2, 'media'] as const;

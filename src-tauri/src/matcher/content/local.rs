@@ -40,6 +40,23 @@ pub(crate) fn clear(path: &Path) -> Result<(), String> {
 struct State {
     db: Connection,
     pending: usize,
+    pending_bytes: usize,
+    written: usize,
+    text_limit: u32,
+}
+
+impl State {
+    fn commit(&mut self) -> Result<()> {
+        if self.pending > 0 {
+            self.db.execute_batch("COMMIT")?;
+            if self.pending_bytes > 0 {
+                self.written += self.pending;
+            }
+            self.pending = 0;
+            self.pending_bytes = 0;
+        }
+        Ok(())
+    }
 }
 
 pub(super) struct Index {
@@ -47,6 +64,7 @@ pub(super) struct Index {
     candidates: Option<(i64, HashSet<i64>)>,
     pub hits: AtomicUsize,
     pub failed: AtomicBool,
+    pub full: AtomicBool,
     _guard: RwLockReadGuard<'static, ()>,
 }
 
@@ -94,16 +112,20 @@ fn required(q: &Query) -> Option<String> {
     {
         return None;
     }
-    let value = q.rules.iter().find(|r| {
-        matches!(r.field.as_str(), "content" | "name_or_content")
-            && matches!(r.op.as_str(), "contains" | "contains_all" | "words")
-    })?;
-    // In a mixed name/content search another rule might be the one that
-    // actually needs a read, even if this rule was satisfied by the name.
-    if value.field == "name_or_content" && q.rules.len() != 1 {
-        return None;
-    }
-    grams(&value.value)
+    q.rules.iter().find_map(|rule| {
+        // A mixed name/content rule can be satisfied by the name, leaving
+        // another rule as the only reason to read a document.
+        if !(rule.field == "content" || (rule.field == "name_or_content" && q.rules.len() == 1)) {
+            return None;
+        }
+        match rule.op.as_str() {
+            "expression" if rule.field == "content" => {
+                super::expression::prefilter(&rule.value, grams)
+            }
+            "contains" | "contains_all" | "words" => grams(&rule.value),
+            _ => None,
+        }
+    })
 }
 
 fn grams(value: &str) -> Option<String> {
@@ -127,11 +149,13 @@ fn grams(value: &str) -> Option<String> {
 
 impl Index {
     pub(super) fn open(path: &Path, q: &Query) -> Option<Self> {
-        Self::connect(
+        let index = Self::connect(
             path,
             if q.mode == "local" { None } else { required(q) },
             &q.policy,
-        )
+        )?;
+        index.start_documents().ok()?;
+        Some(index)
     }
 
     pub(super) fn connect(
@@ -162,7 +186,7 @@ impl Index {
         )
         .ok()?;
         db.busy_timeout(Duration::from_millis(80)).ok()?;
-        policy.configure(&db).ok()?;
+        let text_limit = policy.configure(&db).ok()?;
         db.execute_batch("PRAGMA journal_mode=DELETE;
             PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;
             CREATE TABLE IF NOT EXISTS documents(
@@ -196,12 +220,60 @@ impl Index {
             (rows.len() <= 50000).then_some((last, rows))
         });
         Some(Self {
-            state: Mutex::new(State { db, pending: 0 }),
+            state: Mutex::new(State {
+                db,
+                pending: 0,
+                pending_bytes: 0,
+                written: 0,
+                text_limit,
+            }),
             candidates,
             hits: AtomicUsize::new(0),
             failed: AtomicBool::new(false),
+            full: AtomicBool::new(false),
             _guard: guard,
         })
+    }
+
+    // No text write can roll back a filename batch. Use the same reduced
+    // page ceiling for direct-search caching and background document reads.
+    pub(super) fn start_documents(&self) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        state.commit()?;
+        let limit = state.text_limit;
+        state
+            .db
+            .execute_batch(&format!("PRAGMA max_page_count={limit}"))?;
+        let pages: u32 = state.db.query_row("PRAGMA page_count", [], |r| r.get(0))?;
+        let free: u32 = state
+            .db
+            .query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
+        if pages.saturating_sub(free) >= limit {
+            self.full.store(true, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    pub(super) fn written(&self) -> usize {
+        self.state.lock().unwrap().written
+    }
+
+    pub(super) fn writable(&self) -> bool {
+        !self.failed.load(Ordering::Relaxed) && !self.full.load(Ordering::Relaxed)
+    }
+
+    fn write_error(&self, state: &mut State, error: rusqlite::Error) {
+        if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
+            self.full.store(true, Ordering::Relaxed);
+        } else {
+            self.failed.store(true, Ordering::Relaxed);
+        }
+        // SQLITE_FULL may already have rolled back the transaction.
+        if !state.db.is_autocommit() {
+            let _ = state.db.execute_batch("ROLLBACK");
+        }
+        state.pending = 0;
+        state.pending_bytes = 0;
     }
 
     pub(super) fn lookup(&self, path: &Path, stamp: &str) -> Lookup {
@@ -253,7 +325,7 @@ impl Index {
     }
 
     pub(super) fn store(&self, path: &Path, stamp: &str, doc: &Document) {
-        if self.failed.load(Ordering::Relaxed) || doc.text.len() > 4 * 1024 * 1024 {
+        if !self.writable() || doc.locations.incomplete || doc.text.len() > 4 * 1024 * 1024 {
             return;
         }
         let Ok(loc) = serde_json::to_vec(&doc.locations) else {
@@ -261,7 +333,14 @@ impl Index {
         };
         normalized().with_text(&doc.text, false, |body| {
             let mut state = self.state.lock().unwrap();
+            if !self.writable() {
+                return;
+            }
             let mut write = || -> Result<()> {
+                // Avoid losing a batch of small documents to one large insert.
+                if state.pending_bytes + body.len() + loc.len() > 1024 * 1024 {
+                    state.commit()?;
+                }
                 if state.pending == 0 {
                     state.db.execute_batch("BEGIN IMMEDIATE")?;
                 }
@@ -282,26 +361,23 @@ impl Index {
                     .prepare_cached("INSERT INTO terms(rowid,body) VALUES(?,?)")?
                     .execute(params![id, body])?;
                 state.pending += 1;
-                if state.pending >= 64 {
-                    state.db.execute_batch("COMMIT")?;
-                    state.pending = 0;
+                state.pending_bytes += body.len() + loc.len();
+                if state.pending >= 64 || state.pending_bytes >= 1024 * 1024 {
+                    state.commit()?;
                 }
                 Ok(())
             };
-            if write().is_err() {
-                self.failed.store(true, Ordering::Relaxed);
-                let _ = state.db.execute_batch("ROLLBACK");
-                state.pending = 0;
+            if let Err(e) = write() {
+                self.write_error(&mut state, e);
             }
         });
     }
 
     pub(super) fn finish(&self) {
         let mut state = self.state.lock().unwrap();
-        if state.pending > 0 && state.db.execute_batch("COMMIT").is_err() {
-            self.failed.store(true, Ordering::Relaxed);
+        if let Err(e) = state.commit() {
+            self.write_error(&mut state, e);
         }
-        state.pending = 0;
     }
 }
 
@@ -429,14 +505,124 @@ impl Index {
     }
 
     pub(super) fn save_passages(&self, path: &Path, stamp: &str, bytes: &[u8]) {
-        if self.failed.load(Ordering::Relaxed) {
+        if !self.writable() {
             return;
         }
-        let state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         let result=state.db.execute("INSERT OR REPLACE INTO passages_v1(id,vectors) SELECT id,? FROM documents WHERE path=? AND stamp=?",
             params![bytes,path.as_os_str().as_encoded_bytes(),stamp]);
-        if result.is_err() {
-            self.failed.store(true, Ordering::Relaxed);
+        if let Err(e) = result {
+            self.write_error(&mut state, e);
         }
+    }
+}
+
+#[cfg(test)]
+mod prefilter_tests {
+    use super::*;
+    use crate::matcher::content::expression::Expression;
+
+    fn request(value: &str) -> Query {
+        serde_json::from_value(serde_json::json!({
+            "roots": [], "mode":"local", "any":false, "hidden":false, "packages":false,
+            "case_sensitive":false, "max_depth":100,
+            "rules":[{"field":"content","op":"expression","value":value}]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn every_expression_match_survives_trigram_selection() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE VIRTUAL TABLE terms USING fts5(
+            body,tokenize='trigram case_sensitive 1',content='',detail=none);",
+        )
+        .unwrap();
+        let texts = [
+            "annual \nreport",
+            "annual report draft",
+            "book tax",
+            "tax on the book",
+            "tax fees due",
+            "tax",
+            "book",
+            "it tax",
+            "cafÉ tax",
+            "travel",
+            "unrelated",
+        ];
+        for text in texts {
+            normalized()
+                .with_text(text, false, |s| {
+                    db.execute("INSERT INTO terms VALUES(?)", [s])
+                })
+                .unwrap();
+        }
+        for value in [
+            r#"("Annual report" AND NOT draft) OR book NEAR/2 tax"#,
+            "tax AND (fee OR NOT book)",
+            "tax NEAR/0 it",
+            "tax OR travel",
+            "tax AND café",
+            "NOT (draft OR fees) AND tax",
+            "(tax OR book) AND NOT (fees AND due)",
+        ] {
+            let sql = required(&request(value)).unwrap();
+            let matches = db
+                .prepare("SELECT rowid FROM terms WHERE terms MATCH ?")
+                .unwrap()
+                .query_map([&sql], |r| r.get::<_, i64>(0).map(|n| n as usize))
+                .unwrap()
+                .collect::<Result<Vec<_>>>()
+                .unwrap();
+            assert!(
+                !matches.contains(&texts.len()),
+                "irrelevant text for {value}"
+            );
+            let expr = Expression::compile(value, &normalized()).unwrap();
+            let mut found = false;
+            for (i, text) in texts.iter().enumerate() {
+                if normalized()
+                    .with_text(text, false, |s| {
+                        expr.visit(s, &AtomicBool::new(false), false, |_| {})
+                    })
+                    .is_some()
+                {
+                    found = true;
+                    assert!(
+                        matches.contains(&(i + 1)),
+                        "{value} filtered out {text} with {sql}"
+                    );
+                }
+            }
+            assert!(found, "{value} must exercise a positive case");
+        }
+    }
+
+    #[test]
+    fn unsafe_expressions_and_fold_modes_bypass_fts() {
+        for value in [
+            "NOT book",
+            "book OR NOT tax",
+            "it OR tax",
+            "旅行 OR book",
+            "tax OR (book OR it)",
+        ] {
+            assert!(required(&request(value)).is_none(), "{value}");
+        }
+        let mut q = request("tax AND book");
+        q.language = "tr".into();
+        assert!(required(&q).is_none());
+        q.language.clear();
+        q.case_sensitive = true;
+        assert!(required(&q).is_none());
+        q.case_sensitive = false;
+        q.diacritics_sensitive = false;
+        assert!(required(&q).is_none());
+        q.diacritics_sensitive = true;
+        q.any = true;
+        q.rules.push(q.rules[0].clone());
+        assert!(required(&q).is_none());
     }
 }

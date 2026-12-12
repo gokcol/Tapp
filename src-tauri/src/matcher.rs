@@ -37,12 +37,19 @@ impl Matcher {
             metadata_rules: Vec::new(),
             content_rules: Vec::new(),
         };
+        // Live Smart previews stay cheap. Load a model only for the full
+        // search or a rule explicitly requesting semantic retrieval.
+        let use_model = !q.live_preview || q.rules.iter().any(|rule| rule.op == "semantic");
         for rule in &q.rules {
             if matches!(rule.field.as_str(), "content" | "name_or_content") {
                 let compiled = content::ContentRule::compile(
                     rule,
                     &matcher.fold,
-                    q.index_file.as_deref().and_then(Path::parent),
+                    q.index_file
+                        .as_deref()
+                        .filter(|_| use_model)
+                        .and_then(Path::parent),
+                    &q.model,
                     &matcher.content_rules,
                 )?;
                 matcher.content_rules.push(compiled);
@@ -529,6 +536,10 @@ mod tests {
 
     fn query(field: &str, op: &str, value: &str) -> Query {
         Query {
+            within: None,
+            related: None,
+            live_preview: false,
+            model: String::new(),
             roots: vec![],
             local_index: false,
             policy: Default::default(),

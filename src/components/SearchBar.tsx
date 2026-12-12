@@ -4,7 +4,7 @@ import {
   Plus, Search, SlidersHorizontal, Square, X,
 } from 'lucide-react';
 import { presets } from './SearchTools';
-import { contentFormats, type CustomFilter, type SearchScope, searchScopes } from '../filterRules';
+import { contentFormats, expressionHelp, type CustomFilter, type SearchScope, searchScopes } from '../filterRules';
 
 type Props = {
   text: string;
@@ -58,6 +58,8 @@ const examples: Record<string, string> = {
 
 const scopeHelp: Record<SearchScope, string> = {
   name: 'Search filenames or describe the files you want in the selected language.',
+  expression: expressionHelp,
+  smart: 'Combine multilingual keywords with meaning. Add a file type, size or time period to narrow the search.',
   meaning: 'Find related passages with the optional offline multilingual model.',
   content: 'Find the exact phrase in ' + contentFormats + ' files.',
   name_or_content: 'Check the filename first, then look for the phrase in ' + contentFormats + ' files.',
@@ -77,7 +79,7 @@ export function SearchBar({
   const modeTitle = 'Search mode · ' + currentMode[1] + ' · ' + modeHelp;
   const languageTitle = 'Search language · ' + languages[language].name;
   const rulesTitle = 'Rules (' + ruleCount + ')';
-  const placeholder = scope === 'meaning' ? 'Describe a topic or idea…' : scope !== 'name' ? 'Enter a phrase…' : ruleCount ? 'Add a filename or search phrase…' :
+  const placeholder = scope === 'smart' ? 'Try “PDFs about travel expenses from the last 2 years”' : scope === 'expression' ? '(invoice OR receipt) AND NOT draft' : scope === 'meaning' ? 'Describe a topic or idea…' : scope !== 'name' ? 'Enter a phrase…' : ruleCount ? 'Add a filename or search phrase…' :
     examples[language] ? 'Filename or “' + examples[language] + '”' : 'Filename or search phrase…';
 
   return <header className="search-header">
@@ -107,6 +109,9 @@ export function SearchBar({
         : <button className="primary" disabled={!ready} onClick={onStart} title="Search (Enter)">Search<CornerDownLeft /></button>}
     </div>
 
+    {scope === 'expression' && !advanced && <div className="expression-hint">
+      Combine terms with <span>AND, OR, NOT</span> or search nearby words with <span>budget NEAR/10 tax</span>. Quote exact phrases.
+    </div>}
     <div className="search-tools">
       <label className="choice quick-add" title="Add quick filter">
         <Plus /><span className="toolbar-label">Add filter</span><ChevronDown />

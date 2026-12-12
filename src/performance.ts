@@ -1,6 +1,6 @@
 export const PERFORMANCE_KEY = 'tapp-performance';
 export const defaults = {
-  workers: 2, cache_mib: 4, storage_mib: 512, idle: false, folders: '', patterns: '', live: 0,
+  workers: 2, cache_mib: 4, storage_mib: 512, idle: false, folders: '', patterns: '', live: 0, model: 'auto',
 };
 export type PerformanceSettings = typeof defaults;
 export const limits = {
@@ -17,13 +17,14 @@ export function readPerformance(): PerformanceSettings {
     for (const key of ['folders', 'patterns'] as const) {
       if (typeof saved[key] === 'string') result[key] = saved[key];
     }
+    if (saved.model === 'compact' || saved.model === 'precision') result.model = saved.model;
     result.idle = saved.idle === true;
   } catch { /* Keep live search off on malformed settings. */ }
   return result;
 }
 
 export function resourceOptions(settings: PerformanceSettings) {
-  const { live: _live, ...policy } = settings;
+  const { live: _live, model: _model, ...policy } = settings;
   return Object.keys(policy).some(k => policy[k as keyof typeof policy] !== defaults[k as keyof typeof policy])
     ? { policy } : {};
 }

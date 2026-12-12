@@ -1,5 +1,5 @@
 import React from 'react';
-import { ChevronLeft, ChevronRight, Copy, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Copy, Files, X } from 'lucide-react';
 import { ResultActions, FileActions, FileIcon, FileRow, fileSize, MatchPreview } from './ResultActions';
 
 type Props = {
@@ -7,6 +7,8 @@ type Props = {
   onClose: () => void;
   actions: FileActions;
   folderSizes: boolean;
+  onRelated?: (file: FileRow) => void;
+  loadMatches?: (file: FileRow, offset: number) => Promise<{ previews: MatchPreview[]; match_count: number; page_hits?: Record<string, number> }>;
 };
 
 const formatter = new Intl.DateTimeFormat(undefined, {
@@ -26,25 +28,76 @@ function Metadata({ file }: { file: FileRow }) {
   </dl>;
 }
 
-function Excerpts({ previews, total, onCopy }: {
-  previews: MatchPreview[]; total: number; onCopy: FileActions['onCopy'];
+function Excerpts({ file, loadMatches, onCopy }: Pick<Props, 'file' | 'loadMatches'> & {
+  onCopy: FileActions['onCopy'];
 }) {
-  const [position, setPosition] = React.useState(0);
-  const index = Math.min(position, previews.length - 1);
+  const initial = file.previews!;
+  const total = file.match_count ?? initial.length;
+  const [page, setPage] = React.useState({ start: 0, previews: initial, index: 0 });
+  const [loading, setLoading] = React.useState(false);
+  const [error, setError] = React.useState('');
+  const { start, previews, index } = page;
+  const position = start + index;
+  const [destinations, setDestinations] = React.useState<Record<string, number>>();
+  const unit = file.extension.toLowerCase() === 'pdf' ? 'Page' :
+    /^(pptx?|ppsx?|odp)$/i.test(file.extension) ? 'Slide' : file.extension.toLowerCase() === 'epub' ? 'Chapter' : '';
+  // Only one additional batch is kept for the inspected document. Clicking
+  // through a large report does not inflate the other rows in the list.
+  async function jump(next: number, loadPages = false) {
+    if (loading || next < 0 || next >= total) return;
+    setError('');
+    if (!loadPages && next < initial.length) return setPage({ start: 0, previews: initial, index: next });
+    if (!loadPages && next >= start && next < start + previews.length) return setPage({ ...page, index: next - start });
+    if (!loadMatches) return;
+    setLoading(true);
+    const offset = Math.floor(next / initial.length) * initial.length;
+    try {
+      const batch = await loadMatches(file, offset);
+      if (batch.match_count !== total || !batch.previews[next - offset]) throw Error('Matches changed. Run the search again.');
+      setDestinations(batch.page_hits ?? {});
+      setPage({ start: offset, previews: batch.previews, index: next - offset });
+    } catch (e) { setError(String(e)); }
+    finally { setLoading(false); }
+  }
   const { before, hit, after, location } = previews[index];
   return (
     <div className="match-preview">
       <div className="match-navigation">
         <span className="preview-location">{location}</span>
-        {previews.length > 1 && <div className="match-stepper">
-          <button aria-label="Previous match" title="Previous match" disabled={index === 0}
-            onClick={() => setPosition(index - 1)}><ChevronLeft /></button>
-          <span title="Available excerpts">{index + 1} of {previews.length}</span>
-          <button aria-label="Next match" title="Next match" disabled={index + 1 === previews.length}
-            onClick={() => setPosition(index + 1)}><ChevronRight /></button>
+        {total > 1 && <div className="match-stepper">
+          <button aria-label="Previous match" title="Previous match" disabled={loading || position === 0}
+            onClick={() => jump(position - 1)}><ChevronLeft /></button>
+          <span title="Match number">{position + 1} of {total}</span>
+          <button aria-label="Next match" title="Next match" disabled={loading || position + 1 === total || (!loadMatches && index + 1 === previews.length)}
+            onClick={() => jump(position + 1)}><ChevronRight /></button>
         </div>}
       </div>
       <p className="match-excerpt" dir="auto" aria-live="polite" aria-atomic="true">{before}<mark>{hit}</mark>{after}</p>
+      {previews.length > 1 && <div className="match-list" role="group" aria-label="Matching passages">
+        {previews.map((p, i) => <button key={start + i} aria-pressed={i === index} disabled={loading}
+          aria-label={'Match ' + (start + i + 1) + ', ' + p.location} onClick={() => jump(start + i)}>
+          <span title={p.location}>{p.location}</span>
+          <span dir="auto">{Array.from(p.before).slice(-16).join('')}<mark>{p.hit}</mark>{p.after}</span>
+        </button>)}
+      </div>}
+      {total > initial.length && <div className="match-pages">
+        <button disabled={!start || loading || !loadMatches} onClick={() => jump(start - initial.length)}
+          aria-label="Previous page of matches"><ChevronLeft />Previous</button>
+        <span>{loading ? 'Loading…' : (start + 1) + '–' + (start + previews.length)}</span>
+        <button disabled={start + previews.length >= total || loading || !loadMatches}
+          onClick={() => jump(start + previews.length)} aria-label="Next page of matches">Next<ChevronRight /></button>
+      </div>}
+      {unit && total > initial.length && (!destinations ?
+        <button className="load-locations" disabled={loading || !loadMatches}
+          onClick={() => jump(position, true)}>Show matching {unit.toLowerCase()}s</button> :
+        Object.keys(destinations).length === 1 ?
+          <small>All matches on {unit.toLowerCase()} {Object.keys(destinations)[0]}</small> :
+        Object.keys(destinations).length > 1 && <select className="jump-location" aria-label="Jump to matching location"
+          disabled={loading || !loadMatches} value="" onChange={e => jump(Number(e.target.value))}>
+          <option value="" disabled>Jump to {unit.toLowerCase()}…</option>
+          {Object.entries(destinations).map(([n, at]) => <option key={n} value={at}>{unit} {n}</option>)}
+        </select>)}
+      {error && <p role="alert">{error}</p>}
       <div className="match-footer">
         <span>{total.toLocaleString()} {total === 1 ? 'match' : 'matches'}</span>
         <button aria-label="Copy excerpt" onClick={() => onCopy(before + hit + after)}>
@@ -62,7 +115,7 @@ export function FileDetails(props: Props) {
 
 const tabs = ['Matches', 'Details'] as const;
 
-function Inspector({ file, onClose, actions, folderSizes }: Props) {
+function Inspector({ file, onRelated, loadMatches, onClose, actions, folderSizes }: Props) {
   const id = React.useId();
   const [tab, setTab] = React.useState(0);
   const previews = file.previews ?? [];
@@ -104,9 +157,12 @@ function Inspector({ file, onClose, actions, folderSizes }: Props) {
         </div>
       </div>
       {hasPreviews && <div id={`${id}-panel-0`} role="tabpanel" aria-labelledby={`${id}-tab-0`} hidden={!showMatches} tabIndex={0}>
-        <Excerpts previews={previews} total={file.match_count ?? previews.length} onCopy={actions.onCopy} />
+        <Excerpts file={file} loadMatches={loadMatches} onCopy={actions.onCopy} />
       </div>}
       <ResultActions file={file} actions={actions} group="primary" />
+      {onRelated && file.kind === 'file' && /^(txt|md|markdown|csv|tsv|docx?|pdf|odt|ods|odp|xlsx?|xlsm|pptx?|ppsx?|html?|xml|msg|epub|eml|rtf|json|log|rst)$/i.test(file.extension) &&
+        <button className="find-related" onClick={() => onRelated(file)}
+          title="Compare this document with other files in the search folders"><Files />Find related documents</button>}
       {hasPreviews ? <div id={`${id}-panel-1`} role="tabpanel" aria-labelledby={`${id}-tab-1`} hidden={showMatches} tabIndex={0}>
         <Metadata file={file} />
       </div> : <Metadata file={file} />}

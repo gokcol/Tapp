@@ -15,6 +15,7 @@ use tauri_plugin_opener::OpenerExt;
 struct Jobs {
     current: Mutex<Option<(String, Arc<AtomicBool>)>>,
     gate: Arc<Mutex<()>>,
+    preview: Mutex<Option<Arc<AtomicBool>>>,
 }
 #[derive(Clone, serde::Serialize)]
 struct SearchUpdate<'a> {
@@ -60,6 +61,47 @@ async fn document_tools() -> Result<matcher::content::ocr::Tools, String> {
         .map_err(|e| e.to_string())
 }
 
+fn prepare_index(app: &tauri::AppHandle, query: &mut search::Query) {
+    if query.local_index
+        || query.related.is_some()
+        || query
+            .rules
+            .iter()
+            .any(|r| matches!(r.op.as_str(), "semantic" | "smart"))
+    {
+        query.index_file = app
+            .path()
+            .app_local_data_dir()
+            .ok()
+            .map(|d| d.join(matcher::content::local::FILE));
+    }
+}
+
+#[tauri::command]
+async fn match_page(
+    app: tauri::AppHandle,
+    jobs: tauri::State<'_, Jobs>,
+    mut query: search::Query,
+    file: search::FileEntry,
+    offset: usize,
+) -> Result<Box<matcher::content::Matches>, String> {
+    prepare_index(&app, &mut query);
+    let flag = Arc::new(AtomicBool::new(false));
+    if let Some(old) = jobs.preview.lock().unwrap().replace(flag.clone()) {
+        old.store(true, Ordering::Relaxed);
+    }
+    let gate = jobs.gate.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = gate.lock().unwrap_or_else(|e| e.into_inner());
+        if flag.load(Ordering::Relaxed) {
+            return Err("Search cancelled.".into());
+        }
+        search::match_page(query, &file, offset, &flag)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 async fn search(
     app: tauri::AppHandle,
@@ -67,14 +109,11 @@ async fn search(
     query: search::Query,
     id: String,
 ) -> Result<(), String> {
-    let mut query = query;
-    if query.local_index || query.rules.iter().any(|r| r.op == "semantic") {
-        query.index_file = app
-            .path()
-            .app_local_data_dir()
-            .ok()
-            .map(|d| d.join(matcher::content::local::FILE));
+    if let Some(preview) = jobs.preview.lock().unwrap().take() {
+        preview.store(true, Ordering::Relaxed);
     }
+    let mut query = query;
+    prepare_index(&app, &mut query);
     let flag = Arc::new(AtomicBool::new(false));
     if let Some((_, old)) = jobs
         .current
@@ -92,7 +131,7 @@ async fn search(
         if flag.load(Ordering::Relaxed) {
             return Err("Search cancelled.".to_owned());
         }
-        let matcher = search::validate(&query)?;
+        let matcher = search::prepare(&query, &flag)?;
         search::run(query, matcher, flag, |event| {
             let _ = app.emit("search-update", SearchUpdate { id: &id, event });
         });
@@ -150,9 +189,11 @@ fn main() {
             cancel,
             export_csv,
             document_tools,
+            match_page,
             maintenance::clear_document_index,
-            matcher::content::semantic::import_model,
-            matcher::content::semantic::model_installed,
+            matcher::content::semantic::pack::import_model,
+            matcher::content::semantic::pack::model_packs,
+            matcher::content::semantic::pack::model_installed,
             maintenance::index_status,
             maintenance::index_activity,
             maintenance::pause_indexing,

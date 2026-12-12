@@ -19,11 +19,15 @@ const calls = [];
 Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
   writeText: async text => calls.push({ command: 'copy', text }),
 } });
+let nextExcerpts;
 let receiveUpdate, revealError, chosenFolders, dialogError, locations, searchStart;
 const { AppLayout } = loadComponents(fileURLToPath(new URL('../src/components/AppLayout.tsx', import.meta.url)), {
   '@tauri-apps/api/core': { invoke: async (command, args) => {
     calls.push({ command, args });
     if (command === 'document_tools') return { languages: ['eng', 'tur'], pdf: true };
+    if (command === 'model_packs') return { compact: true, precision: false };
+    if (command === 'import_model') return 'precision';
+    if (command === 'match_page') return nextExcerpts;
     if (command === 'home') return '/sample';
     if (command === 'search_locations') return locations;
     if (command === 'search') return searchStart;
@@ -53,6 +57,7 @@ async function unmount() {
   container.remove();
 }
 beforeEach(async () => {
+  nextExcerpts = undefined;
   localStorage.clear();
   calls.length = 0;
   revealError = undefined;
@@ -510,7 +515,7 @@ test('typing and clearing update the visible rules before the search runs', asyn
 
 test('content scopes keep filenames, dates and quotes literal while Name interprets the same input', async () => {
   const phrase = 'PDFs modified last month "annual"';
-  assert.deepEqual([...queryScope().options].map(o => o.textContent), ['Name', 'Content', 'Name + Content', 'Meaning']);
+  assert.deepEqual([...queryScope().options].map(o => o.textContent), ['Name', 'Content', 'Name + Content', 'Meaning', 'Expression', 'Smart']);
   assert.equal(queryScope().value, 'name');
   await change(searchMode(), 'fast');
   await change(queryInput(), phrase);
@@ -542,8 +547,8 @@ test('manual content rules offer compatible comparisons and keep the selected mo
   await change(ruleControl('Attribute', 2), 'content');
   const operators = () => [...ruleControl('Operator', 2).options].map(o => o.value).sort();
   const positive = ['contains', 'contains_all', 'contains_any', 'regex', 'words'];
-  assert.deepEqual(operators(), [...positive, 'not_contains', 'not_regex', 'semantic'].sort());
-  assert.match(container.querySelector('.rule-guide').textContent, /PDF, DOCX, TXT, Markdown, CSV, Excel/);
+  assert.deepEqual(operators(), [...positive, 'expression', 'not_contains', 'not_regex', 'semantic', 'smart'].sort());
+  assert.match(container.querySelector('.rule-guide').textContent, /PDF, Word, text, Markdown, CSV, Excel/);
   await change(ruleControl('Operator', 2), 'not_regex');
   await change(ruleControl('Value', 2), 'preliminary draft');
   await click(button('Search'));
@@ -1437,7 +1442,8 @@ test('content previews show literal text, support navigation and never leak exce
   await click(button('Next match'));
   assert.equal(details.querySelector('.preview-location').textContent, 'Page 7');
   assert.equal(details.querySelector('mark').textContent, 'İSTANBUL');
-  assert.equal(button('Next match').disabled, true);
+  assert.equal(button('Next match').disabled, false);
+  assert.equal(details.querySelectorAll('.match-list mark').length, 2);
   await click(button('Copy excerpt'));
   assert.deepEqual(calls.at(-1), { command: 'copy', text: 'Another İSTANBUL document' });
   await press(button('Matches', details), 'ArrowRight');
@@ -1680,4 +1686,131 @@ test('index controls persist across launches and require confirmation for rebuil
   await change(queryInput(), 'hello');
   await press(queryInput(), 'Enter');
   assert.deepEqual(lastSearch().query.policy, actions()[0].policy);
+});
+
+test('expression scope and manual text rules preserve explicit operators and quoted terms', async () => {
+  const text = '("annual review" OR audit) AND NOT draft';
+  await change(queryScope(), 'expression');
+  assert.match(container.textContent, /NEAR\/10/);
+  await change(queryInput(), text);
+  await click(button('Rules (1)'));
+  assert.equal(ruleControl('Operator').value, 'expression');
+  await click(button('Add rule'));
+  assert.equal(ruleControl('Attribute', 2).value, 'content');
+  await change(ruleControl('Value', 2), 'audit NEAR/5 tax');
+  await press(queryInput(), 'Enter');
+  assert.deepEqual(lastSearch().query.rules, [
+    { field: 'content', op: 'expression', value: text },
+    { field: 'content', op: 'expression', value: 'audit NEAR/5 tax' },
+  ]);
+});
+
+test('search within results sends only visible paths, isolates the draft and restores even after no matches', async () => {
+  await change(queryInput(), 'PDFs');
+  await press(queryInput(), 'Enter');
+  await results([makeRow(1), makeRow(2)]);
+  await change(container.querySelector('[aria-label="Filter results"]'), '002');
+  await click(button('Search within results'));
+  await change(container.querySelector('[aria-label="Refinement scope"]'), 'expression');
+  await change(container.querySelector('[aria-label="Refinement query"]'), 'invoice NEAR/4 tax');
+  await click(button('Search results'));
+  assert.deepEqual(lastSearch().query.rules, [{ field: 'content', op: 'expression', value: 'invoice NEAR/4 tax' }]);
+  assert.deepEqual(lastSearch().query.within, [makeRow(2).path]);
+  assert.equal(lastSearch().query.mode, 'thorough');
+  await results([]);
+  assert.equal(queryInput().value, 'PDFs');
+  await click(button('Back to results'));
+  assert.equal(container.querySelector('[aria-label="Filter results"]').value, '002');
+  assert.equal(container.querySelectorAll('.row').length, 1);
+  await click(button('Clear result filter'));
+  assert.equal(container.querySelectorAll('.row').length, 2);
+  await press(queryInput(), 'Enter');
+  assert.equal(lastSearch().query.within, undefined);
+});
+
+test('the matches panel loads another page only on request and uses the completed criteria', async () => {
+  const snippet = n => ({ before: 'before ', hit: 'tax', after: ' period', location: 'Page ' + n });
+  await change(queryScope(), 'content');
+  await change(queryInput(), 'tax');
+  await press(queryInput(), 'Enter');
+  await results([{ ...makeRow(2), previews: [1,2,3,4,5].map(snippet), match_count: 7 }]);
+  await click(container.querySelector('.row'));
+  await change(queryInput(), 'edited');
+  assert.equal(calls.filter(c => c.command === 'match_page').length, 0);
+  nextExcerpts = { previews: [6,7].map(snippet), match_count: 7, page_hits: {1: 0, 6: 5, 7: 6} };
+  await click(button('Next page of matches'));
+  const { query, file, offset } = calls.find(c => c.command === 'match_page').args;
+  assert.equal(query.rules[0].value, 'tax');
+  assert.equal(offset, 5);
+  assert.deepEqual(file, makeRow(2));
+  assert.equal(container.querySelector('.details .preview-location').textContent, 'Page 6');
+  await change(container.querySelector('[aria-label="Jump to matching location"]'), '6');
+  assert.equal(container.querySelector('.details .preview-location').textContent, 'Page 7');
+  assert.equal(button('Next match').disabled, true);
+  await click(button('Previous page of matches'));
+  assert.equal(container.querySelector('.details .preview-location').textContent, 'Page 1');
+  assert.equal(calls.filter(c => c.command === 'match_page').length, 1);
+});
+
+test('Smart turns a topic and time period into visible editable rules with relevance sorting', async () => {
+  await change(queryScope(), 'smart');
+  const text = 'Documents related to information security audits conducted in Germany during the last two years.';
+  await change(queryInput(), text);
+  await click(button('Rules (2)'));
+  assert.equal(ruleControl('Operator').value, 'smart');
+  await click(button('Search'));
+  const { query } = lastSearch();
+  assert.deepEqual(query.rules[0], { field: 'content', op: 'smart', value: 'information security audits conducted in Germany' });
+  const [start, end] = query.rules[1].value.split(',').map(Number);
+  assert.equal(query.rules[1].op, 'within');
+  assert.equal(new Date(end).getFullYear() - new Date(start).getFullYear(), 2);
+  await results([{ ...makeRow(1), similarity: .6 }, { ...makeRow(2), similarity: .93 }]);
+  assert.ok(container.querySelector('.row').textContent.includes(makeRow(2).name));
+  assert.equal(queryInput().value, text);
+});
+
+test('Find related uses only source metadata and restores the original selection and view', async () => {
+  await change(queryInput(), 'PDFs');
+  await press(queryInput(), 'Enter');
+  await results([{...makeRow(1), previews:[{location:'Page 2', before:'', hit:'private', after:''}], match_count:1, similarity:.5}, makeRow(2)]);
+  await change(container.querySelector('[aria-label="Filter results"]'), '001');
+  await click(container.querySelector('.row'));
+  await click(button('Find related documents'));
+  const {query} = lastSearch();
+  assert.deepEqual(query.related, makeRow(1));
+  assert.equal(query.mode, 'thorough');
+  assert.equal(query.within, undefined);
+  assert.deepEqual(query.rules, []);
+  assert.deepEqual(query.roots, ['/sample']);
+  assert.ok(!JSON.stringify(query).includes('private'));
+  await results([{...makeRow(3), similarity:.48},{...makeRow(4), similar_text:true, similarity:.95}]);
+  assert.ok(container.querySelector('.row').textContent.includes(makeRow(4).name));
+  await click(button('Similar text (1)'));
+  assert.equal(container.querySelectorAll('.row').length,1);
+  await click(button('Export'));
+  assert.deepEqual(calls.findLast(c => c.command === 'export_csv').args.rows.map(row=>row.path),[makeRow(4).path]);
+  await click(button('Back to results'));
+  assert.equal(container.querySelector('[aria-label="Filter results"]').value, '001');
+  assert.equal(container.querySelector('.details h3').textContent, makeRow(1).name);
+  assert.equal(queryInput().value,'PDFs');
+  assert.equal(searches().length, 2);
+});
+
+test('offline model selection is saved separately from the index resource policy', async () => {
+  await click(button('Index and OCR settings'));
+  const select = () => container.querySelector('[aria-label="Offline model"]');
+  assert.equal(select().value, 'auto');
+  assert.equal(select().querySelector('option[value="precision"]').disabled, true);
+  chosenFolders = '/sample/verified.tappmodel';
+  await click(button('Import model…'));
+  assert.equal(select().value, 'precision');
+  await click(button('Apply'));
+  await unmount();
+  await mount();
+  await change(queryScope(), 'smart');
+  await change(queryInput(), 'travel expenses');
+  await click(button('Search'));
+  assert.equal(lastSearch().query.model, 'precision');
+  assert.equal(lastSearch().query.policy, undefined);
+  assert.equal(calls.filter(c => c.command === 'manage_index').length,0);
 });
