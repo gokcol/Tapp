@@ -12,9 +12,46 @@ const { chromium } = await import(pathToFileURL(resolve(modulePath)).href);
 await mkdir(output, { recursive: true });
 const fixture = join(process.env.RUNNER_TEMP, 'Tapp Find sample files');
 await mkdir(fixture, { recursive: true });
-for (const name of ['Project notes.txt', 'Meeting notes.txt', 'Araştırma notları.txt', 'Annual report.pdf', 'Travel itinerary.pdf', 'Budget.csv']) {
-  await writeFile(join(fixture, name), 'Synthetic metadata-search fixture.\n');
+// These files also appear in the public Store screenshots. Use real, searchable
+// samples so a content scan sees the same documents as a filename search.
+function samplePdf(line) {
+  assert.match(line, /^[a-zA-Z0-9 .,:-]+$/); // ASCII byte offsets and plain PDF string literals
+  const stream = 'BT /F1 12 Tf 48 740 Td (' + line + ') Tj ET\n';
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    '<< /Length ' + stream.length + ' >>\nstream\n' + stream + 'endstream',
+  ];
+  let pdf = '%PDF-1.4\n';
+  const entries = ['0000000000 65535 f '];
+  for (const [i, object] of objects.entries()) {
+    entries.push(String(pdf.length).padStart(10, '0') + ' 00000 n ');
+    pdf += (i + 1) + ' 0 obj\n' + object + '\nendobj\n';
+  }
+  return pdf + 'xref\n0 ' + entries.length + '\n' + entries.join('\n') +
+    '\ntrailer\n<< /Root 1 0 R /Size ' + entries.length + ' >>\nstartxref\n' + pdf.length + '\n%%EOF\n';
 }
+const samples = {
+  'Project notes.txt': [
+    'Design review',
+    'Use an amber lantern for the opening scene.',
+    'Review the production schedule with the lighting team on Tuesday.',
+    'Review the stage plan before rehearsal.',
+    'Review the final costume sketches.',
+    'Review the sound cues.',
+    'Review the afternoon call sheet with the crew.',
+    'Review the draft invitation.',
+    'Review the running order before printing.',
+  ].join('\r\n'),
+  'Meeting notes.txt': 'Studio meeting\r\nThe production schedule now includes a second rehearsal on Friday.',
+  'Araştırma notları.txt': 'Sahne tasarımı için renk örnekleri ve ışık notları.',
+  'Annual report.pdf': samplePdf('Annual report: A shorter production schedule kept the studio within budget.'),
+  'Travel itinerary.pdf': samplePdf('Travel itinerary: The crew arrives in Madrid on Monday. See the production schedule.'),
+  'Budget.csv': 'Item,Notes,Cost\r\nStudio rental,Confirmed in the production schedule,2400\r\nLighting,Extra rehearsal,450',
+};
+for (const [name, data] of Object.entries(samples)) await writeFile(join(fixture, name), data);
 const delay = ms => new Promise(r => setTimeout(r, ms));
 let browser, pid, page;
 try {
@@ -134,10 +171,7 @@ try {
   }
 
   assert.equal(await page.locator('#sidebar').count(), 0);
-  // The phrase exists only inside this file. Run after the metadata and
-  // screenshot checks so their fixture sizes and search state stay unchanged.
   const phrase = 'amber lantern';
-  await writeFile(join(fixture, 'Project notes.txt'), 'Design review\r\nUse an amber lantern for the opening scene.\r\n' + 'Review\r\n'.repeat(7));
   await page.getByRole('button', {name:'Clear all', exact:true}).click();
   await page.getByRole('combobox', {name:'Search scope', exact:true}).selectOption('content');
   const indexSettings = page.getByRole('button', { name: 'Index and OCR settings' });
@@ -166,6 +200,11 @@ try {
   assert.equal(await matches.locator('.preview-location').textContent(), 'Line 2');
   assert.equal(await matches.locator('.match-excerpt mark').textContent(), phrase);
   assert.match(await matches.locator('.match-excerpt').textContent(), /for the opening scene/);
+  await query.fill('production schedule');
+  await query.press('Enter');
+  await status.filter({hasText:/Finished · 5 matches/}).waitFor();
+  await note.click();
+  await matches.locator('.match-excerpt mark').filter({hasText:'production schedule'}).waitFor();
   await page.screenshot({path:join(output, '04-content-search.png'), animations:'disabled'});
   await query.fill('opening scene');
   await query.press('Enter');
