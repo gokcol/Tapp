@@ -16,12 +16,23 @@ import { useSearchDraft } from './useSearchDraft';
 import { CustomFilters, FilterDialog, FilterDialogState } from './CustomFilters';
 import type { CustomFilter } from '../filterRules';
 import { readFolders, uniqueFolders, pathKey, containingFolder, FOLDER_LIMIT } from '../locations.mjs';
+import { emptyView, exportRows, updateView } from '../resultView';
+
+type PendingResults = {
+  rows: Row[];
+  published: boolean;
+  scanned: number;
+  source: string;
+  timer?: ReturnType<typeof setTimeout>;
+};
+const PUBLISH_INTERVAL = 100;
 
 export function AppLayout() {
   const [roots, setRoots] = useState<string[]>(() => readFolders('myfind-roots', Infinity));
   const [favorites, setFavorites] = useState<string[]>(() => readFolders('myfind-favorites'));
   const [recent, setRecent] = useState<string[]>(() => readFolders('myfind-recent'));
-  const [filter, setFilter] = useState('');
+  const [view, dispatch] = React.useReducer(updateView, emptyView);
+  const { rows, visible: filteredRows, filter, sort, ascending } = view;
   const [compact, setCompact] = useState(() => localStorage.getItem('myfind-compact') === 'true');
   const [showDetails, setShowDetails] = useState(true);
   const [sidebar, setSidebar] = useState(() => localStorage.getItem('myfind-sidebar') !== 'false');
@@ -30,25 +41,27 @@ export function AppLayout() {
   const [lastQuery, setLastQuery] = useState('');
   const [error, setError] = useState('');
   const busy = phase === 'running';
-  const [rows, setRows] = useState<Row[]>([]);
   const [selected, setSelected] = useState<Row | null>(null);
   const [status, setStatus] = useState('Ready to search');
-  const [sort, setSort] = useState('name');
-  const [ascending, setAscending] = useState(true);
   const [ready, setReady] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const focusFirst = useRef<() => void>(null);
-  const allRowsRef = useRef<Row[]>([]);
+  const pending = useRef<PendingResults | null>(null);
   const jobRef = useRef('');
   const jobRefOptions = useRef({ mode: '', result_limit: 50000, calculate_folder_sizes: false });
-  const persist = (key: string, value: unknown) => {
+  const persist = React.useCallback((key: string, value: unknown) => {
     try { localStorage.setItem(key, JSON.stringify(value)); }
     catch { setStatus('Your changes work for this session, but could not be saved.'); }
-  };
+  }, []);
   const draft = useSearchDraft(roots, persist, setStatus);
   const { query, advanced, setAdvanced } = draft;
   const fingerprint = JSON.stringify(query);
   const dirty = !!lastQuery && lastQuery !== fingerprint;
+
+  const discardPending = React.useCallback(() => {
+    clearTimeout(pending.current?.timer);
+    pending.current = null;
+  }, []);
 
   // Initialize: set home directory as default root
   useEffect(() => {
@@ -58,15 +71,34 @@ export function AppLayout() {
     let dispose: (() => void) | undefined;
     let active = true;
 
+    function publish(batch: PendingResults, finished = false) {
+      if (!active || pending.current !== batch) return;
+      clearTimeout(batch.timer);
+      batch.timer = undefined;
+      if (batch.rows.length) {
+        dispatch({ type: 'append', rows: batch.rows });
+        batch.rows = [];
+        batch.published = true;
+      }
+      if (!finished) setStatus(`${batch.scanned.toLocaleString()} entries checked · ${batch.source}`);
+    }
+
     listen<any>('search-update', ({ payload }) => {
-      if (payload.id !== jobRef.current) return;
+      const batch = pending.current;
+      if (!active || !batch || payload.id !== jobRef.current) return;
       const e = payload.event;
 
       if (e.type === 'batch') {
-        allRowsRef.current.push(...e.rows);
-        setRows([...allRowsRef.current]);
-        setStatus(`${e.scanned.toLocaleString()} entries checked · ${e.source}`);
+        batch.rows.push(...e.rows);
+        batch.scanned = e.scanned;
+        batch.source = e.source;
+        // Show the first matches immediately. Combine subsequent bursts into
+        // one update per interval, including progress-only events.
+        if (!batch.published && batch.rows.length) publish(batch);
+        else batch.timer ??= setTimeout(() => publish(batch), PUBLISH_INTERVAL);
       } else if (e.type === 'done') {
+        publish(batch, true);
+        pending.current = null;
         setPhase(e.cancelled ? 'stopped' : 'finished');
         setStatus(
           `${e.cancelled ? 'Stopped' : 'Finished'} · ${e.count.toLocaleString()} ${e.count === 1 ? 'match' : 'matches'} · ${e.seconds.toFixed(1)}s` +
@@ -79,8 +111,8 @@ export function AppLayout() {
     }).then(f => { if (active) { dispose = f; setReady(true); } else f(); })
       .catch(e => setStatus(String(e)));
 
-    return () => { active = false; dispose?.(); };
-  }, []);
+    return () => { active = false; jobRef.current = ''; discardPending(); dispose?.(); };
+  }, [discardPending]);
 
   const stopSearch = async () => {
     try { await invoke('cancel'); } catch (e) { setStatus(String(e)); }
@@ -103,10 +135,9 @@ export function AppLayout() {
   }, [busy, dialog]);
 
   function clearResults() {
-    allRowsRef.current = [];
-    setRows([]);
+    discardPending();
+    dispatch({ type: 'clear' });
     setSelected(null);
-    setFilter('');
     setError('');
   }
 
@@ -167,36 +198,40 @@ export function AppLayout() {
   }
 
   const startSearch = async () => {
-    if (busy || !ready || !checkCriteria()) return;
+    if (busy || pending.current || !ready || !checkCriteria()) return;
     const request = draft.forRun();
     clearResults();
     setLastQuery(JSON.stringify(request));
     setPhase('running');
     jobRefOptions.current = request;
-    jobRef.current = crypto.randomUUID();
+    const id = crypto.randomUUID();
+    jobRef.current = id;
+    pending.current = { rows: [], published: false, scanned: 0, source: '' };
     setStatus('Starting search…');
 
     try {
-      await invoke('search', { id: jobRef.current, query: request });
-      rememberFolders(roots);
+      await invoke('search', { id, query: request });
+      if (jobRef.current === id) rememberFolders(roots);
     } catch (e) {
+      if (jobRef.current !== id || !pending.current) return;
+      clearResults();
       setError(String(e));
       setStatus(String(e));
       setPhase('failed');
     }
   };
 
-  const rememberFolders = (paths: string[]) => {
+  const rememberFolders = React.useCallback((paths: string[]) => {
     const next = uniqueFolders([...paths, ...recent], FOLDER_LIMIT);
     setRecent(next); persist('myfind-recent', next);
-  };
-  const selectFolders = (paths: string[]) => {
+  }, [recent, persist]);
+  const selectFolders = React.useCallback((paths: string[]) => {
     const next = uniqueFolders(paths);
     if (!next.length) return;
     setRoots(next); persist('myfind-roots', next);
     rememberFolders(next);
     inputRef.current?.focus();
-  };
+  }, [persist, rememberFolders]);
   const pickFolders = async (append = false) => {
     try {
       const paths = await open({ directory: true, multiple: true, defaultPath: roots[0], title: 'Choose search folders' });
@@ -205,12 +240,12 @@ export function AppLayout() {
   };
   const chooseLocation = () => pickFolders();
   const addLocation = () => pickFolders(true);
-  const toggleFavorite = (path: string) => {
+  const toggleFavorite = React.useCallback((path: string) => {
     const exists = favorites.some(p => pathKey(p) === pathKey(path));
     if (!exists && favorites.length >= FOLDER_LIMIT) { setStatus('You can keep up to 10 favorite folders. Remove one to add another.'); return; }
     const next = exists ? favorites.filter(p => pathKey(p) !== pathKey(path)) : [...favorites, path];
     setFavorites(next); persist('myfind-favorites', next);
-  };
+  }, [favorites, persist]);
   const addFavorite = async () => {
     try {
       const path = await open({ directory: true, multiple: false, defaultPath: roots[0], title: 'Add a favorite folder' });
@@ -221,16 +256,13 @@ export function AppLayout() {
   const exportResults = async () => {
     try {
       const p = await save({ defaultPath: 'tapp-find-results.csv', filters: [{ name: 'CSV', extensions: ['csv'] }] });
-      if (p) { await invoke('export_csv', { path: p, rows: filteredRows }); setStatus('Results exported'); }
+      if (p) { await invoke('export_csv', { path: p, rows: exportRows(view) }); setStatus('Results exported'); }
     } catch (e) { setStatus(String(e)); }
   };
 
-  const revealFile = async (path: string) => {
-    try { await revealItemInDir(path); } catch (e) { setStatus(String(e)); }
-  };
-  const actions: FileActions = {
+  const actions = React.useMemo<FileActions>(() => ({
     onOpen: async path => { try { await invoke('open_item', { path }); } catch (e) { setStatus(String(e)); } },
-    onReveal: revealFile,
+    onReveal: async path => { try { await revealItemInDir(path); } catch (e) { setStatus(String(e)); } },
     onCopy: async text => { try { await navigator.clipboard.writeText(text); setStatus('Copied to clipboard'); } catch (e) { setStatus(String(e)); } },
     onUseFolder: file => { selectFolders([file.kind === 'folder' ? file.path : containingFolder(file.path)]); inputRef.current?.focus(); },
     onFavoriteFolder: file => {
@@ -238,15 +270,13 @@ export function AppLayout() {
       if (favorites.some(p => pathKey(p) === pathKey(path))) setStatus('This folder is already a favorite.');
       else toggleFavorite(path);
     },
-    onRemove: file => { allRowsRef.current = allRowsRef.current.filter(r => r.path !== file.path); setRows([...allRowsRef.current]); setSelected(null); },
+    onRemove: file => { dispatch({ type: 'remove', path: file.path }); setSelected(null); },
     revealLabel: /Mac/.test(navigator.platform) ? 'Reveal in Finder' : /Win/.test(navigator.platform) ? 'Show in Explorer' : 'Reveal in folder',
-  };
-  const filteredRows = React.useMemo(() => {
-    const term = filter.toLocaleLowerCase();
-    return term ? rows.filter(r => r.path.toLocaleLowerCase().includes(term) || r.name.toLocaleLowerCase().includes(term)) : rows;
-  }, [rows, filter]);
+  }), [favorites, selectFolders, toggleFavorite]);
 
-  const clearFilter = () => { setFilter(''); setSelected(null); };
+  const sortBy = React.useCallback((field: string) => dispatch({ type: 'sort', field }), []);
+  const setFilter = (text: string) => { dispatch({ type: 'filter', text }); setSelected(null); };
+  const clearFilter = () => setFilter('');
   const focusResults = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.key !== 'ArrowDown' || event.nativeEvent.isComposing || !filteredRows.length ||
         event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return;
@@ -323,7 +353,7 @@ export function AppLayout() {
           <div className="result-filter">
             <Search />
             <input aria-label="Filter results" placeholder="Filter results…" value={filter}
-              onChange={e => { setFilter(e.target.value); setSelected(null); }}
+              onChange={e => setFilter(e.target.value)}
               onKeyDown={e => {
                 if (e.key === 'Escape' && filter) { e.stopPropagation(); clearFilter(); }
                 else focusResults(e);
@@ -339,11 +369,11 @@ export function AppLayout() {
         </div>}
 
         <div className="results">
-          <ResultsList rows={filteredRows} sort={sort} ascending={ascending} setSort={setSort} setAscending={setAscending}
+          <ResultsList rows={filteredRows} sort={sort} ascending={ascending} sortBy={sortBy}
             folderSizes={jobRefOptions.current.calculate_folder_sizes}
             selected={selected} setSelected={setSelected} busy={busy} actions={actions} compact={compact}
             focusFirst={focusFirst} searchId={jobRef.current + filter}
-            emptyState={<EmptyResults phase={phase} filtered={!!filter && !!rows.length} dirty={dirty}
+            emptyState={filteredRows.length ? null : <EmptyResults phase={phase} filtered={!!filter && !!rows.length} dirty={dirty}
               hasRules={draft.hasCriteria} error={error} onClearFilter={clearFilter} onEdit={() => setAdvanced(true)}
               onPreset={id => addPreset(id, true)} isApplied={id => draft.presetIndex(id) >= 0}
               onStart={startSearch} onChoose={chooseLocation} canRun={ready} />}

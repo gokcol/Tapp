@@ -19,12 +19,13 @@ const calls = [];
 Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
   writeText: async text => calls.push({ command: 'copy', text }),
 } });
-let receiveUpdate, revealError, chosenFolders, dialogError, locations;
+let receiveUpdate, revealError, chosenFolders, dialogError, locations, searchStart;
 const { AppLayout } = loadComponents(fileURLToPath(new URL('../src/components/AppLayout.tsx', import.meta.url)), {
   '@tauri-apps/api/core': { invoke: async (command, args) => {
     calls.push({ command, args });
     if (command === 'home') return '/sample';
     if (command === 'search_locations') return locations;
+    if (command === 'search') return searchStart;
   } },
   '@tauri-apps/api/event': { listen: async (_name, listener) => {
     receiveUpdate = listener;
@@ -56,6 +57,7 @@ beforeEach(async () => {
   revealError = undefined;
   chosenFolders = ['/sample'];
   locations = undefined;
+  searchStart = undefined;
   dialogError = undefined;
   await mount();
 });
@@ -311,13 +313,143 @@ async function importPack(pack) {
 }
 const italian = JSON.parse(readFileSync(new URL('../languages/it.json', import.meta.url), 'utf8'));
 const makeRow = i => ({ name: `file-${String(i).padStart(3, '0')}.pdf`, path: `/sample/file-${i}.pdf`, extension: 'pdf', kind: 'file', size: 12, modified: 1000, created: 1000, accessed: 1000 });
+function batch(rows, scanned = rows.length, id = lastSearch().id) {
+  receiveUpdate({ payload: { id, event: { type: 'batch', rows, scanned, source: 'scan' } } });
+}
+function finish(count, cancelled = false, id = lastSearch().id) {
+  receiveUpdate({ payload: { id, event: { type: 'done', cancelled, count, seconds: 0.1, skipped: 0, limited: false, warnings: [] } } });
+}
 async function results(rows) {
   await act(async () => {
-    const id = lastSearch().id;
-    receiveUpdate({ payload: { id, event: { type: 'batch', rows, scanned: rows.length, source: 'scan' } } });
-    receiveUpdate({ payload: { id, event: { type: 'done', cancelled: false, count: rows.length, seconds: 0.1, skipped: 0, limited: false, warnings: [] } } });
+    batch(rows);
+    finish(rows.length);
   });
 }
+
+test('first matches appear immediately, later bursts coalesce and cancellation flushes the last rows', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const count = () => container.querySelector('.resultsbar strong').textContent;
+  const status = () => container.querySelector('footer').textContent;
+  await click(button('Search'));
+  const id = lastSearch().id;
+  await act(async () => { batch([], 3); batch([makeRow(20)], 4); });
+  assert.equal(count(), '1 result');
+  assert.match(status(), /4 entries checked/);
+  await act(async () => {
+    for (let i = 0; i < 20; i++) batch([makeRow(i)], i + 5);
+    batch([], 52);
+  });
+  assert.equal(count(), '1 result');
+  await act(async () => t.mock.timers.tick(100));
+  assert.equal(count(), '21 results');
+  assert.match(status(), /52 entries checked/);
+  await act(async () => batch([makeRow(21)], 53));
+  await press(window, 'Escape');
+  assert.equal(calls.at(-1).command, 'cancel');
+  await act(async () => finish(22, true));
+  assert.equal(count(), '22 results');
+  assert.match(status(), /Stopped · 22 matches/);
+  await act(async () => { batch([makeRow(22)]); finish(23); t.mock.timers.tick(1000); });
+  assert.equal(count(), '22 results');
+  assert.match(status(), /Stopped · 22 matches/);
+  await click(button('Search'));
+  await act(async () => { batch([makeRow(23)], 1, id); finish(23, false, id); });
+  assert.equal(container.querySelector('.row'), null);
+  assert.ok(button('Stop'));
+  await results([makeRow(42)]);
+  assert.equal(count(), '1 result');
+  assert.equal(container.querySelector('.row').title, '/sample/file-42.pdf');
+});
+
+test('sorting, filtering, selection, removal and exports stay consistent between batches', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const report = (name, dir, size) => ({ ...makeRow(0), name, path: '/sample/' + dir + '/' + name, size });
+  const a = report('Report-2.pdf', 'a', 60);
+  const b = report('report-2.pdf', 'A', 40);
+  const c = report('report-2.pdf', 'b', 40);
+  const d = report('report-10.pdf', 'd', 80);
+  const paths = () => [...container.querySelectorAll('.row')].map(row => row.title);
+  await click(button('Search'));
+  await act(async () => batch([a, d, makeRow(1)]));
+  await change(container.querySelector('[aria-label="Filter results"]'), 'REPORT');
+  await click(container.querySelector('.row'));
+  await act(async () => batch([c, b]));
+  await click(button('Sort by size'));
+  await act(async () => t.mock.timers.tick(100));
+  assert.deepEqual(paths(), [b.path, c.path, a.path, d.path]);
+  assert.equal(container.querySelector('.row.selected').title, a.path);
+  await click(button('Sort by name'));
+  // Natural numeric order, path tiebreaks and original discovery order for
+  // rows differing only in case, even after sorting by a different column.
+  assert.deepEqual(paths(), [a.path, b.path, c.path, d.path]);
+  await click(button('Sort by name, ascending'));
+  assert.deepEqual(paths(), [d.path, c.path, a.path, b.path]);
+  await act(async () => batch([report('report-3.pdf', 'e', 30), makeRow(2)]));
+  await click(button('Remove from results'));
+  await act(async () => finish(7));
+  assert.deepEqual(paths(), [d.path, '/sample/e/report-3.pdf', c.path, b.path]);
+  await click(button('Export'));
+  assert.deepEqual(calls.at(-1).args.rows.map(row => row.path), [d.path, c.path, b.path, '/sample/e/report-3.pdf']);
+  await click(button('Clear result filter'));
+  assert.equal(paths().length, 6);
+  assert.equal(paths().includes(a.path), false);
+});
+
+test('a rejected search discards both published rows and queued updates', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let rejectSearch;
+  searchStart = new Promise((_, reject) => { rejectSearch = reject; });
+  await click(button('Search'));
+  await act(async () => { batch([makeRow(1)]); batch([makeRow(2)]); });
+  assert.ok(container.querySelector('.row'));
+  await act(async () => rejectSearch(Error('Folder unavailable')));
+  await act(async () => { t.mock.timers.tick(500); batch([makeRow(3)]); finish(3); });
+  assert.equal(container.querySelector('.row'), null);
+  assert.match(container.querySelector('footer').textContent, /Folder unavailable/);
+  searchStart = undefined;
+  await click(button('Search'));
+  await results([makeRow(4)]);
+  assert.equal(container.querySelector('.row').title, '/sample/file-4.pdf');
+});
+
+test('small batches merge into the middle of a large virtualized, filtered list', async () => {
+  await click(button('Search'));
+  const entry = i => ({ ...makeRow(i), modified: 1000 + i });
+  const initial = Array.from({ length: 2000 }, (_, i) => entry(i * 2));
+  await act(async () => batch(initial));
+  await click(button('Sort by modified'));
+  await click(button('Sort by modified, ascending'));
+  await change(container.querySelector('[aria-label="Filter results"]'), '/sample/file-2');
+  const added = [entry(2777), entry(91), entry(2457), entry(21)];
+  await act(async () => { batch(added); finish(initial.length + added.length); });
+  const expected = [...initial, ...added].filter(row => row.path.startsWith('/sample/file-2'))
+    .sort((a, b) => b.modified - a.modified);
+  const scroll = container.querySelector('.scroll');
+  const rowHeight = parseFloat(container.querySelector('.row').style.height);
+  for (const file of [added[0], added[2], added[3]]) {
+    await act(async () => {
+      scroll.scrollTop = expected.indexOf(file) * rowHeight;
+      scroll.dispatchEvent(new Event('scroll'));
+    });
+    const visible = [...container.querySelectorAll('.row')];
+    assert.ok(visible.length < 40);
+    assert.ok(visible.some(row => row.title === file.path));
+    for (const row of visible) {
+      const index = parseFloat(row.parentElement.style.top) / rowHeight;
+      assert.equal(row.title, expected[index].path);
+    }
+  }
+  const filter = container.querySelector('[aria-label="Filter results"]');
+  await change(filter, '/SAMPLE/FILE-2777');
+  assert.equal(container.querySelectorAll('.row').length, 1);
+  assert.equal(container.querySelector('.row').title, added[0].path);
+  await change(filter, '/sample/file-2');
+  assert.equal(container.querySelector('.row').title, expected[0].path);
+  await change(filter, '/sample/file-91');
+  assert.ok([...container.querySelectorAll('.row')].some(row => row.title === added[1].path));
+  await click(button('Clear result filter'));
+  assert.equal(container.querySelector('.row').title, initial.at(-1).path);
+});
 
 test('rules can be opened, added and collapsed before any query', async () => {
   await click(button('Rules (0)'));

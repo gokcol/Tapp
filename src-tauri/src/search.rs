@@ -1,7 +1,8 @@
 use crate::matcher::Matcher;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
+    fs::Metadata,
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -57,7 +58,7 @@ pub struct FileEntry {
     pub created: Option<u64>,
     pub accessed: Option<u64>,
 }
-fn millis(t: SystemTime) -> u64 {
+pub(crate) fn millis(t: SystemTime) -> u64 {
     t.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
 }
 pub fn validate(q: &Query) -> Result<Matcher, String> {
@@ -83,7 +84,17 @@ pub fn validate(q: &Query) -> Result<Matcher, String> {
     Matcher::compile(q)
 }
 
-fn entry(p: &Path, m: &std::fs::Metadata) -> FileEntry {
+pub(crate) fn kind(m: &Metadata) -> &'static str {
+    if m.is_symlink() {
+        "symlink"
+    } else if m.is_dir() {
+        "folder"
+    } else {
+        "file"
+    }
+}
+
+fn entry(p: &Path, m: &Metadata) -> FileEntry {
     let name = p
         .file_name()
         .unwrap_or(p.as_os_str())
@@ -97,14 +108,7 @@ fn entry(p: &Path, m: &std::fs::Metadata) -> FileEntry {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned(),
-        kind: if m.is_symlink() {
-            "symlink"
-        } else if m.is_dir() {
-            "folder"
-        } else {
-            "file"
-        }
-        .into(),
+        kind: kind(m).into(),
         size: m.len(),
         modified: m.modified().map(millis).unwrap_or(0),
         created: m.created().ok().map(millis),
@@ -184,41 +188,83 @@ fn excluded(path: &Path, meta: &std::fs::Metadata, q: &Query) -> bool {
     !q.hidden && (dot || hidden_flag(meta))
 }
 
+// Cache the visibility of the entire ancestor chain, not just the last
+// folder. Reuse it for siblings and bound the paths retained in memory
+// as the index moves to other directories.
+const MAX_CACHED_DIRS: usize = 4096;
+
+fn visible_parents(
+    path: &Path,
+    root: &Path,
+    q: &Query,
+    cache: &mut HashMap<PathBuf, bool>,
+) -> bool {
+    let mut missing = Vec::new();
+    let mut visible = true;
+    for parent in path.ancestors().skip(1).take_while(|p| *p != root) {
+        if let Some(&cached) = cache.get(parent) {
+            visible = cached;
+            break;
+        }
+        missing.push(parent);
+    }
+    if cache.len() + missing.len() > MAX_CACHED_DIRS {
+        cache.clear();
+    }
+    for parent in missing.into_iter().rev() {
+        visible = visible
+            && (q.packages || !package(parent))
+            && parent
+                .symlink_metadata()
+                .is_ok_and(|meta| !meta.is_symlink() && !excluded(parent, &meta, q));
+        cache.insert(parent.to_owned(), visible);
+    }
+    visible
+}
+
 fn indexed_entry(
     path: &Path,
     root: &Path,
     q: &Query,
-    excluded_dirs: &mut std::collections::HashMap<PathBuf, bool>,
+    matcher: &Matcher,
+    visible_dirs: &mut HashMap<PathBuf, bool>,
 ) -> Option<FileEntry> {
+    if !matcher.could_match_path(path) {
+        return None;
+    }
     let rel = path.strip_prefix(root).ok()?;
     if rel.components().count() > q.max_depth || system_tree(root, path) {
         return None;
     }
     // An index can return descendants without ever returning their parents.
-    if path != root {
-        for parent in path.ancestors().skip(1).take_while(|p| *p != root) {
-            if let Some(&skip) = excluded_dirs.get(parent) {
-                if skip {
-                    return None;
-                }
-                continue;
-            }
-            let meta = parent.symlink_metadata().ok()?;
-            let skip =
-                meta.is_symlink() || excluded(parent, &meta, q) || (!q.packages && package(parent));
-            if excluded_dirs.len() < MAX_RESULTS {
-                excluded_dirs.insert(parent.to_owned(), skip);
-            }
-            if skip {
-                return None;
-            }
-        }
+    if path != root && !visible_parents(path, root, q, visible_dirs) {
+        return None;
     }
     let meta = path.symlink_metadata().ok()?;
-    if path != root && excluded(path, &meta, q) {
+    if (path != root && excluded(path, &meta, q)) || !matcher.matches_after_path(path, &meta, None)
+    {
         return None;
     }
     Some(entry(path, &meta))
+}
+
+// The providers write NUL-separated paths. Forward the complete paths in
+// each available read together, without waiting for a full batch. An OS read
+// can split a path in the middle of a UTF-8 character, so decode only later.
+fn read_index(mut reader: impl BufRead, mut send: impl FnMut(Vec<u8>) -> bool) {
+    let mut pending = Vec::new();
+    while let Ok(bytes) = reader.fill_buf() {
+        if bytes.is_empty() {
+            return;
+        }
+        let end = bytes.iter().rposition(|&byte| byte == 0);
+        let used = end.map_or(bytes.len(), |pos| pos + 1);
+        pending.extend_from_slice(&bytes[..used]);
+        reader.consume(used);
+        if end.is_some() && !send(std::mem::take(&mut pending)) {
+            break;
+        }
+    }
 }
 
 // Index providers use documented OS query tools. Requests are passed as arguments or
@@ -226,7 +272,7 @@ fn indexed_entry(
 fn index(
     root: &str,
     cancel: &AtomicBool,
-    mut visit: impl FnMut(PathBuf) -> bool,
+    mut visit: impl FnMut(&Path) -> bool,
 ) -> Result<(), String> {
     let mut command;
     if cfg!(target_os = "macos") {
@@ -248,40 +294,37 @@ fn index(
     }
     let mut child = command.spawn().map_err(|e| e.to_string())?;
     let stdout = child.stdout.take().unwrap();
-    let (tx, rx) = std::sync::mpsc::sync_channel(512);
+    let (tx, rx) = std::sync::mpsc::sync_channel(4);
     std::thread::spawn(move || {
-        let mut reader = BufReader::new(stdout);
-        loop {
-            let mut bytes = Vec::new();
-            match reader.read_until(0, &mut bytes) {
-                Ok(0) | Err(_) => break,
-                _ => {
-                    bytes.pop();
-                    if tx
-                        .send(PathBuf::from(String::from_utf8_lossy(&bytes).into_owned()))
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            }
-        }
+        read_index(BufReader::with_capacity(32 * 1024, stdout), |block| {
+            tx.send(block).is_ok()
+        });
     });
     let start = Instant::now();
     let mut interrupted = false;
     let mut capped = false;
-    loop {
-        if cancel.load(Ordering::Relaxed) || start.elapsed() > Duration::from_secs(30) {
+    let stop = || cancel.load(Ordering::Relaxed) || start.elapsed() >= Duration::from_secs(30);
+    'drain: loop {
+        if stop() {
             interrupted = true;
             let _ = child.kill();
             break;
         }
         match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(p) => {
-                if p.starts_with(root) && !visit(p) {
-                    capped = true;
-                    let _ = child.kill();
-                    break;
+            Ok(block) => {
+                for bytes in block.split(|&byte| byte == 0).filter(|p| !p.is_empty()) {
+                    let text = String::from_utf8_lossy(bytes);
+                    let path = Path::new(text.as_ref());
+                    if stop() {
+                        interrupted = true;
+                        let _ = child.kill();
+                        break 'drain;
+                    }
+                    if path.starts_with(root) && !visit(path) {
+                        capped = true;
+                        let _ = child.kill();
+                        break 'drain;
+                    }
                 }
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -301,19 +344,34 @@ fn index(
     }
 }
 
+struct FolderTotal {
+    depth: usize,
+    path: PathBuf,
+    meta: Metadata,
+    bytes: u64,
+}
+
 // Accumulate totals only for the active ancestor chain. Closing a directory
 // emits its final size once. Never rescan a subtree for each possible match.
 fn finish_folders(
-    stack: &mut Vec<(usize, FileEntry)>,
+    stack: &mut Vec<FolderTotal>,
     depth: usize,
-    visit: &mut impl FnMut(Option<FileEntry>, &str) -> bool,
+    matcher: &Matcher,
+    visit: &mut impl FnMut(Option<FileEntry>, &'static str) -> bool,
 ) -> bool {
-    while stack.last().is_some_and(|(level, _)| *level >= depth) {
-        let (_, folder) = stack.pop().unwrap();
-        if let Some((_, parent)) = stack.last_mut() {
-            parent.size = parent.size.saturating_add(folder.size);
+    while stack.last().is_some_and(|folder| folder.depth >= depth) {
+        let folder = stack.pop().unwrap();
+        if let Some(parent) = stack.last_mut() {
+            parent.bytes = parent.bytes.saturating_add(folder.bytes);
         }
-        if !visit(Some(folder), "filesystem") {
+        let row = matcher
+            .matches_path(&folder.path, &folder.meta, Some(folder.bytes))
+            .then(|| {
+                let mut row = entry(&folder.path, &folder.meta);
+                row.size = folder.bytes;
+                row
+            });
+        if !visit(row, "filesystem") {
             return false;
         }
     }
@@ -323,9 +381,10 @@ fn finish_folders(
 fn scan(
     root: &Path,
     q: &Query,
+    matcher: &Matcher,
     cancel: &AtomicBool,
     skipped: &mut usize,
-    visit: &mut impl FnMut(Option<FileEntry>, &str) -> bool,
+    visit: &mut impl FnMut(Option<FileEntry>, &'static str) -> bool,
 ) -> bool {
     let mut stack = Vec::new();
     #[cfg(target_os = "linux")]
@@ -346,11 +405,20 @@ fn scan(
             continue;
         };
         let depth = item.depth();
-        if !finish_folders(&mut stack, depth, visit) {
+        if !finish_folders(&mut stack, depth, matcher, visit) {
             return false;
         }
         let path = item.path();
         let is_dir = item.file_type().is_dir();
+        // A directory with a non-matching name can still contain hits. Totals
+        // also need every included file, even ones the search will reject.
+        let prefilter = !is_dir && !q.calculate_folder_sizes;
+        if prefilter && !matcher.could_match_path(path) {
+            if !visit(None, "filesystem") {
+                return false;
+            }
+            continue;
+        }
         let Ok(meta) = item.metadata() else {
             *skipped += 1;
             if is_dir {
@@ -391,32 +459,76 @@ fn scan(
         if is_dir && depth > 0 && !q.packages && package(path) {
             walk.skip_current_dir();
         }
-        let mut file = entry(path, &meta);
         if q.calculate_folder_sizes && is_dir {
-            file.size = 0;
-            stack.push((depth, file));
+            stack.push(FolderTotal {
+                depth,
+                path: item.into_path(),
+                meta,
+                bytes: 0,
+            });
             continue;
         }
         if meta.is_file() {
-            if let Some((_, parent)) = stack.last_mut() {
-                parent.size = parent.size.saturating_add(file.size);
+            if let Some(parent) = stack.last_mut() {
+                parent.bytes = parent.bytes.saturating_add(meta.len());
             }
         }
-        if !visit(Some(file), "filesystem") {
+        let matches = if prefilter {
+            matcher.matches_after_path(path, &meta, None)
+        } else {
+            matcher.matches_path(path, &meta, None)
+        };
+        if !visit(matches.then(|| entry(path, &meta)), "filesystem") {
             return false;
         }
     }
-    !cancel.load(Ordering::Relaxed) && finish_folders(&mut stack, 0, visit)
+    !cancel.load(Ordering::Relaxed) && finish_folders(&mut stack, 0, matcher, visit)
+}
+
+// Tauri serializes events synchronously. Borrow the worker's batch until
+// emit returns, avoiding a second copy of all strings in a JSON value tree.
+#[derive(Clone, Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum SearchEvent<'a> {
+    Batch {
+        rows: &'a [FileEntry],
+        scanned: usize,
+        source: &'static str,
+    },
+    Done {
+        scanned: usize,
+        skipped: usize,
+        count: usize,
+        cancelled: bool,
+        limited: bool,
+        seconds: f64,
+        warnings: Vec<String>,
+    },
+}
+
+const FIRST_BATCH: usize = 100;
+const MAX_BATCH: usize = 512;
+
+fn overlapping_roots(roots: &[String]) -> bool {
+    if roots.len() < 2 {
+        return false;
+    }
+    // Path ordering groups a parent with all its descendants, including
+    // on Windows. Test components, so /images2 isn't inside /images.
+    let mut paths: Vec<_> = roots.iter().map(Path::new).collect();
+    paths.sort_unstable();
+    paths.windows(2).any(|pair| pair[1].starts_with(pair[0]))
 }
 
 pub fn run(
     q: Query,
     matcher: Matcher,
     cancel: Arc<AtomicBool>,
-    mut emit: impl FnMut(serde_json::Value),
+    mut emit: impl FnMut(SearchEvent<'_>),
 ) {
-    let mut seen = HashSet::new();
-    let mut batch = Vec::new();
+    let overlaps = overlapping_roots(&q.roots);
+    let mut seen = HashSet::<Box<str>>::new();
+    let mut batch = Vec::with_capacity(FIRST_BATCH);
     let mut scanned = 0usize;
     let mut skipped = 0usize;
     let mut count = 0usize;
@@ -424,19 +536,31 @@ pub fn run(
     let mut tick = start;
     let mut warnings = Vec::new();
     {
-        let mut visit = |file: Option<FileEntry>, source: &str| {
+        let mut threshold = FIRST_BATCH;
+        let mut visit = |file: Option<FileEntry>, source: &'static str| {
             scanned += 1;
             if let Some(file) = file {
-                if !seen.contains(&file.path) && matcher.matches(&file) {
-                    seen.insert(file.path.clone());
+                // A walk visits each path once. Retain only paths that could
+                // be encountered again in a second root or another provider.
+                // Distinct non-UTF-8 paths may share the same display string.
+                let remember = source == "index" || overlaps || file.path.contains('\u{fffd}');
+                if seen.is_empty() || !seen.contains(file.path.as_str()) {
+                    if remember {
+                        seen.insert(file.path.as_str().into());
+                    }
                     batch.push(file);
                     count += 1;
                 }
             }
-            if batch.len() >= 100 || tick.elapsed() > Duration::from_millis(150) {
-                emit(
-                    serde_json::json!({"type":"batch","rows":batch,"scanned":scanned,"source":source}),
-                );
+            if batch.len() >= threshold || tick.elapsed() >= Duration::from_millis(100) {
+                emit(SearchEvent::Batch {
+                    rows: &batch,
+                    scanned,
+                    source,
+                });
+                if !batch.is_empty() {
+                    threshold = MAX_BATCH;
+                }
                 batch.clear();
                 tick = Instant::now();
             }
@@ -449,9 +573,9 @@ pub fn run(
                     break;
                 }
                 let path = Path::new(root);
-                let mut excluded_dirs = std::collections::HashMap::new();
+                let mut visible_dirs = HashMap::new();
                 if let Err(e) = index(root, &cancel, |p| {
-                    let row = indexed_entry(&p, path, &q, &mut excluded_dirs);
+                    let row = indexed_entry(p, path, &q, &matcher, &mut visible_dirs);
                     more = visit(row, "index");
                     more
                 }) {
@@ -461,18 +585,35 @@ pub fn run(
         }
         if q.mode != "fast" && more {
             for root in &q.roots {
-                if !scan(Path::new(root), &q, &cancel, &mut skipped, &mut visit) {
+                if !scan(
+                    Path::new(root),
+                    &q,
+                    &matcher,
+                    &cancel,
+                    &mut skipped,
+                    &mut visit,
+                ) {
                     break;
                 }
             }
         }
     }
-    emit(serde_json::json!({"type":"batch","rows":batch,"scanned":scanned,"source":"finished"}));
-    emit(
-        serde_json::json!({"type":"done","scanned":scanned,"skipped":skipped,"count":count,
-        "cancelled":cancel.load(Ordering::Relaxed),"limited":count>=q.result_limit,
-        "seconds":start.elapsed().as_secs_f64(),"warnings":warnings}),
-    );
+    if !batch.is_empty() {
+        emit(SearchEvent::Batch {
+            rows: &batch,
+            scanned,
+            source: "finished",
+        });
+    }
+    emit(SearchEvent::Done {
+        scanned,
+        skipped,
+        count,
+        cancelled: cancel.load(Ordering::Relaxed),
+        limited: count >= q.result_limit,
+        seconds: start.elapsed().as_secs_f64(),
+        warnings,
+    });
 }
 #[cfg(test)]
 mod tests {
@@ -494,9 +635,11 @@ mod tests {
             result_limit: MAX_RESULTS,
         }
     }
-    fn run(q: Query, cancel: Arc<AtomicBool>, emit: impl FnMut(serde_json::Value)) {
+    fn run(q: Query, cancel: Arc<AtomicBool>, mut emit: impl FnMut(serde_json::Value)) {
         let matcher = validate(&q).unwrap();
-        super::run(q, matcher, cancel, emit);
+        super::run(q, matcher, cancel, |event| {
+            emit(serde_json::to_value(event).unwrap())
+        });
     }
     fn matches(f: &FileEntry, rule: &Rule, case: bool) -> bool {
         let mut q = query(String::new());
@@ -515,6 +658,71 @@ mod tests {
             }
         });
         (rows, done)
+    }
+
+    #[test]
+    #[ignore = "creates and removes 50,000 temporary files for a release-mode benchmark"]
+    fn benchmark_search() {
+        let d = tempfile::tempdir().unwrap();
+        for i in 0..200 {
+            let folder = d.path().join(format!("Test Project {i:04}"));
+            std::fs::create_dir(&folder).unwrap();
+            for j in 0..250 {
+                let ext = if j % 50 == 0 { "PDF" } else { "txt" };
+                std::fs::File::create(folder.join(format!("Annual Report {i:04}-{j:04}.{ext}")))
+                    .unwrap();
+            }
+        }
+        let mut q = query(d.path().to_string_lossy().into());
+        for (field, op, value, expected) in [
+            ("name", "contains", "XYZ-no-hit", 0),
+            ("extension", "equals", "pdf", 1000),
+            ("kind", "equals", "folder", 201),
+            ("all", "", "", MAX_RESULTS),
+        ] {
+            q.rules.clear();
+            if field != "all" {
+                q.rules.push(Rule {
+                    field: field.into(),
+                    op: op.into(),
+                    value: value.into(),
+                });
+            }
+            q.calculate_folder_sizes = field == "kind";
+            let mut times = [Duration::ZERO; 5];
+            for elapsed in &mut times {
+                let mut total = 0;
+                let mut finished = false;
+                let start = Instant::now();
+                super::run(
+                    q.clone(),
+                    validate(&q).unwrap(),
+                    Arc::new(AtomicBool::new(false)),
+                    |event| {
+                        match &event {
+                            SearchEvent::Batch { rows, .. } => total += rows.len(),
+                            SearchEvent::Done { count, skipped, .. } => {
+                                assert_eq!(*count, expected);
+                                assert_eq!(*skipped, 0);
+                                finished = true;
+                            }
+                        }
+                        std::hint::black_box(
+                            serde_json::to_vec(&crate::SearchUpdate {
+                                id: "68c8ba77-a60a-46e2-825d-ad1757303b30",
+                                event,
+                            })
+                            .unwrap(),
+                        );
+                    },
+                );
+                *elapsed = start.elapsed();
+                assert!(finished);
+                assert_eq!(total, expected);
+            }
+            times.sort_unstable();
+            println!("{field} ({expected} results) median {:?}", times[2]);
+        }
     }
 
     #[test]
@@ -602,6 +810,96 @@ mod tests {
     }
 
     #[test]
+    fn index_blocks_end_on_complete_paths_and_stop_on_receiver_close() {
+        let data = "/test/é.pdf\0/test/İstanbul\nreport.txt\0/test/日\0";
+        for capacity in 1..=data.len() {
+            let reader = BufReader::with_capacity(capacity, data.as_bytes());
+            let mut output = Vec::new();
+            read_index(reader, |block| {
+                assert!(block.ends_with(&[0]));
+                assert!(std::str::from_utf8(&block).is_ok());
+                output.extend_from_slice(&block);
+                true
+            });
+            assert_eq!(output, data.as_bytes());
+        }
+        let mut blocks = 0;
+        read_index(BufReader::with_capacity(2, data.as_bytes()), |_| {
+            blocks += 1;
+            false
+        });
+        assert_eq!(blocks, 1);
+    }
+
+    #[test]
+    fn cached_parent_visibility_preserves_exclusions_and_skips_unmatched_paths() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let mut q = query(root.to_string_lossy().into());
+        q.rules.push(Rule {
+            field: "extension".into(),
+            op: "equals".into(),
+            value: "pdf".into(),
+        });
+        let matcher = validate(&q).unwrap();
+        let mut cache = HashMap::new();
+        for folder in [".hidden/sub", "visible/sub"] {
+            let dir = root.join(folder);
+            std::fs::create_dir_all(&dir).unwrap();
+            let len = cache.len();
+            assert!(
+                indexed_entry(&dir.join("ignored.txt"), root, &q, &matcher, &mut cache).is_none()
+            );
+            assert_eq!(len, cache.len());
+            for name in ["a.pdf", "b.PDF"] {
+                let path = dir.join(name);
+                std::fs::write(&path, "ok").unwrap();
+                assert_eq!(
+                    indexed_entry(&path, root, &q, &matcher, &mut cache).is_some(),
+                    folder == "visible/sub"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn streamed_batches_are_bounded_and_deliver_the_last_partial_batch_once() {
+        let d = tempfile::tempdir().unwrap();
+        let total = FIRST_BATCH + MAX_BATCH + 17;
+        for i in 0..total {
+            std::fs::write(d.path().join(i.to_string()), "").unwrap();
+        }
+        let q = query(d.path().to_string_lossy().into());
+        let mut paths = HashSet::new();
+        let mut finished = false;
+        super::run(
+            q.clone(),
+            validate(&q).unwrap(),
+            Arc::new(AtomicBool::new(false)),
+            |event| {
+                assert!(!finished);
+                match event {
+                    SearchEvent::Batch { rows, .. } => {
+                        if paths.is_empty() {
+                            assert!(rows.len() <= FIRST_BATCH);
+                        }
+                        assert!(rows.len() <= MAX_BATCH);
+                        for row in rows {
+                            assert!(paths.insert(row.path.clone()));
+                        }
+                    }
+                    SearchEvent::Done { count, .. } => {
+                        assert_eq!(count, total + 1); // Include the root itself.
+                        assert_eq!(count, paths.len());
+                        finished = true;
+                    }
+                }
+            },
+        );
+        assert!(finished);
+    }
+
+    #[test]
     fn indexed_results_obey_ancestor_and_depth_checks() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path();
@@ -609,7 +907,15 @@ mod tests {
         std::fs::create_dir_all(item.parent().unwrap()).unwrap();
         std::fs::write(&item, "abc").unwrap();
         let mut q = query(root.to_string_lossy().into());
-        let find = |q: &Query| indexed_entry(&item, root, q, &mut Default::default());
+        let find = |q: &Query| {
+            indexed_entry(
+                &item,
+                root,
+                q,
+                &validate(q).unwrap(),
+                &mut Default::default(),
+            )
+        };
         assert!(find(&q).is_none());
         q.packages = true;
         assert!(find(&q).is_none());
@@ -659,6 +965,15 @@ mod tests {
         });
         assert!(done);
     }
+    #[test]
+    fn disjoint_search_roots_do_not_need_per_hit_storage() {
+        let mut roots = vec!["photos".into(), "photos-2026".into(), "photos2".into()];
+        assert!(!overlapping_roots(&roots));
+        roots.insert(0, "photos/summer".into());
+        assert!(overlapping_roots(&roots));
+        assert!(overlapping_roots(&["docs".into(), "docs".into()]));
+    }
+
     #[test]
     fn overlapping_roots_are_deduplicated() {
         let d = tempfile::tempdir().unwrap();

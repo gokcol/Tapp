@@ -2,6 +2,7 @@
 mod locations;
 mod matcher;
 mod search;
+use std::io::{self, BufWriter, Write};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
@@ -10,6 +11,11 @@ use tauri::{Emitter, Manager};
 use tauri_plugin_opener::OpenerExt;
 #[derive(Default)]
 struct Jobs(Mutex<Option<Arc<AtomicBool>>>);
+#[derive(Clone, serde::Serialize)]
+struct SearchUpdate<'a> {
+    id: &'a str,
+    event: search::SearchEvent<'a>,
+}
 #[tauri::command]
 fn home() -> String {
     std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default()
@@ -41,48 +47,65 @@ fn cancel(jobs: tauri::State<Jobs>) {
     }
 }
 #[tauri::command]
-fn search(
+async fn search(
     app: tauri::AppHandle,
-    jobs: tauri::State<Jobs>,
+    jobs: tauri::State<'_, Jobs>,
     query: search::Query,
     id: String,
 ) -> Result<(), String> {
-    let matcher = search::validate(&query)?;
     let flag = Arc::new(AtomicBool::new(false));
     if let Some(old) = jobs.0.lock().unwrap().replace(flag.clone()) {
         old.store(true, Ordering::Relaxed);
     }
+    // Probing a sleeping drive or compiling a complex regex must not block
+    // the window. Register cancellation before these checks begin.
+    let (query, matcher) = tauri::async_runtime::spawn_blocking(move || {
+        search::validate(&query).map(|matcher| (query, matcher))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     std::thread::spawn(move || {
         search::run(query, matcher, flag, |event| {
-            let _ = app.emit("search-update", serde_json::json!({"id":id,"event":event}));
+            let _ = app.emit("search-update", SearchUpdate { id: &id, event });
         });
     });
     Ok(())
 }
-#[tauri::command]
-fn export_csv(path: String, rows: Vec<search::FileEntry>) -> Result<(), String> {
-    let quote = |s: &str| {
-        format!(
-            "\"{}\"",
-            if s.starts_with(['=', '+', '-', '@', '\t', '\r']) {
-                format!("'{}", s.replace('"', "\"\""))
-            } else {
-                s.replace('"', "\"\"")
-            }
-        )
-    };
-    let mut out = String::from("Name,Path,Size bytes,Modified epoch ms,Created epoch ms\n");
-    for r in rows {
-        out.push_str(&format!(
-            "{},{},{},{},{}\n",
-            quote(&r.name),
-            quote(&r.path),
-            r.size,
-            r.modified,
-            r.created.unwrap_or(0)
-        ));
+
+fn csv_text(out: &mut impl Write, value: &str) -> io::Result<()> {
+    out.write_all(b"\"")?;
+    if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        out.write_all(b"'")?;
     }
-    std::fs::write(path, out).map_err(|e| e.to_string())
+    for part in value.split_inclusive('"') {
+        out.write_all(part.as_bytes())?;
+        if part.ends_with('"') {
+            out.write_all(b"\"")?;
+        }
+    }
+    out.write_all(b"\"")
+}
+
+fn write_csv(mut out: impl Write, rows: Vec<search::FileEntry>) -> io::Result<()> {
+    out.write_all(b"Name,Path,Size bytes,Modified epoch ms,Created epoch ms\n")?;
+    for r in rows {
+        csv_text(&mut out, &r.name)?;
+        out.write_all(b",")?;
+        csv_text(&mut out, &r.path)?;
+        writeln!(out, ",{},{},{}", r.size, r.modified, r.created.unwrap_or(0))?;
+    }
+    out.flush()
+}
+
+#[tauri::command]
+async fn export_csv(path: String, rows: Vec<search::FileEntry>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = std::fs::File::create(path)?;
+        write_csv(BufWriter::with_capacity(64 * 1024, file), rows)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 fn main() {
     tauri::Builder::default()
@@ -110,7 +133,30 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_open_path;
+    use super::{search::FileEntry, validate_open_path, write_csv};
+
+    #[test]
+    fn streaming_csv_preserves_escaping_unicode_and_missing_dates() {
+        let rows = vec![FileEntry {
+            name: "=a,\"é\"\n.txt".into(),
+            path: "/text/\"\"".into(),
+            size: 42,
+            modified: 123,
+            created: None,
+            accessed: None,
+            kind: "file".into(),
+            extension: "txt".into(),
+        }];
+        let mut out = Vec::new();
+        write_csv(&mut out, rows).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            concat!(
+                "Name,Path,Size bytes,Modified epoch ms,Created epoch ms\n",
+                "\"'=a,\"\"é\"\"\n.txt\",\"/text/\"\"\"\"\",42,123,0\n"
+            )
+        );
+    }
     #[test]
     fn opening_requires_an_existing_absolute_file_or_folder() {
         let dir = tempfile::tempdir().unwrap();

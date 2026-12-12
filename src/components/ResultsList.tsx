@@ -7,8 +7,7 @@ type Props = {
   rows: FileRow[];
   sort: string;
   ascending: boolean;
-  setSort: (v: string) => void;
-  setAscending: (v: boolean) => void;
+  sortBy: (field: string) => void;
   selected: FileRow | null;
   setSelected: (r: FileRow | null) => void;
   busy: boolean;
@@ -22,7 +21,6 @@ type Props = {
 
 type Menu = { file: FileRow; x: number; y: number };
 const BUFFER = 5;
-const names = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 const dates = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 
 function FileMenu({ menu, actions, onClose }: {
@@ -80,8 +78,8 @@ function FileMenu({ menu, actions, onClose }: {
   );
 }
 
-export function ResultsList({
-  rows, sort, ascending, setSort, setAscending, selected, setSelected, busy, actions, compact, folderSizes, searchId, emptyState, focusFirst,
+export const ResultsList = React.memo(function ResultsList({
+  rows, sort, ascending, sortBy, selected, setSelected, busy, actions, compact, folderSizes, searchId, emptyState, focusFirst,
 }: Props) {
   const rowHeight = compact ? 38 : 54;
   const [menu, setMenu] = React.useState<Menu | null>(null);
@@ -90,25 +88,18 @@ export function ResultsList({
   const viewportRef = React.useRef<HTMLDivElement>(null);
   const activeRow = React.useRef<HTMLButtonElement>(null);
   const pendingFocus = React.useRef(false);
-  const sorted = React.useMemo(() => {
-    const direction = ascending ? 1 : -1;
-    return [...rows].sort((a, b) => {
-      const diff = sort === 'size' ? a.size - b.size : sort === 'modified' ? a.modified - b.modified : 0;
-      return (diff || names.compare(a.name, b.name) || names.compare(a.path, b.path)) * direction;
-    });
-  }, [rows, sort, ascending]);
 
   React.useImperativeHandle(focusFirst, () => () => {
-    if (!sorted.length || !viewportRef.current) return;
+    if (!rows.length || !viewportRef.current) return;
     viewportRef.current.scrollTop = 0;
     setOffset(0);
-    if (activeRow.current && selected === sorted[0]) {
+    if (activeRow.current && selected === rows[0]) {
       activeRow.current.focus({ preventScroll: true });
     } else {
       pendingFocus.current = true;
-      setSelected(sorted[0]);
+      setSelected(rows[0]);
     }
-  }, [sorted, selected, setSelected]);
+  }, [rows, selected, setSelected]);
 
   React.useEffect(() => {
     if (!viewportRef.current || typeof ResizeObserver === 'undefined') return;
@@ -148,18 +139,18 @@ export function ResultsList({
     setMenu({ file, ...position });
   };
   const navigate = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (!sorted.length || (e.target as HTMLElement).closest('.row-actions')) return;
+    if (!rows.length || (e.target as HTMLElement).closest('.row-actions')) return;
     const viewport = e.currentTarget;
     const modifier = e.ctrlKey || e.metaKey;
     if (['ArrowDown', 'ArrowUp', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) {
       e.preventDefault();
-      const current = sorted.findIndex(r => r.path === selected?.path);
+      const current = selected ? rows.indexOf(selected) : -1;
       const page = Math.max(1, Math.floor(viewport.clientHeight / rowHeight) - 1);
       const step = e.key === 'PageUp' ? -page : e.key === 'PageDown' ? page : e.key === 'ArrowUp' ? -1 : 1;
-      const index = e.key === 'Home' ? 0 : e.key === 'End' ? sorted.length - 1 :
-        Math.max(0, Math.min(sorted.length - 1, current + step));
+      const index = e.key === 'Home' ? 0 : e.key === 'End' ? rows.length - 1 :
+        Math.max(0, Math.min(rows.length - 1, current + step));
       pendingFocus.current = true;
-      setSelected(sorted[index]);
+      setSelected(rows[index]);
       if (index * rowHeight < viewport.scrollTop) viewport.scrollTop = index * rowHeight;
       else if ((index + 1) * rowHeight > viewport.scrollTop + viewport.clientHeight) {
         viewport.scrollTop = (index + 1) * rowHeight - viewport.clientHeight;
@@ -179,7 +170,7 @@ export function ResultsList({
   };
 
   const first = Math.max(0, Math.floor(offset / rowHeight) - BUFFER);
-  const visible = sorted.slice(first, first + Math.ceil(viewportHeight / rowHeight) + BUFFER * 2);
+  const visible = rows.slice(first, first + Math.ceil(viewportHeight / rowHeight) + BUFFER * 2);
   const SortArrow = ascending ? ArrowUp : ArrowDown;
 
   return (
@@ -189,7 +180,7 @@ export function ResultsList({
           {['name', 'modified', 'size'].map(field => (
             <button key={field} className={`column-${field}`}
               aria-label={`Sort by ${field}${sort === field ? ascending ? ', ascending' : ', descending' : ''}`}
-              onClick={() => { setAscending(sort === field ? !ascending : true); setSort(field); }}>
+              onClick={() => sortBy(field)}>
               {field}{sort === field && <SortArrow aria-hidden="true" />}
             </button>
           ))}
@@ -198,7 +189,7 @@ export function ResultsList({
           aria-busy={busy} onKeyDown={navigate}
           onScroll={e => { setOffset(e.currentTarget.scrollTop); setMenu(null); }}>
           {!rows.length ? emptyState : (
-            <div style={{ height: sorted.length * rowHeight, position: 'relative' }}>
+            <div style={{ height: rows.length * rowHeight, position: 'relative' }}>
               {visible.map((r, i) => {
                 const active = selected?.path === r.path;
                 return (
@@ -243,4 +234,4 @@ export function ResultsList({
       {menu && <FileMenu menu={menu} actions={actions} onClose={closeMenu} />}
     </>
   );
-}
+});

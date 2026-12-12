@@ -1,8 +1,8 @@
-# Tapp Find 1.1
+# Tapp Find 1.1.1
 
 **File & Content Search**
 
-Formerly MyFind and Calico Sleuth. [Version 1.1](docs/release-1.1.0.md) adds reusable filters, new ways to match filenames and dates, and shortcuts for searching whole disks. This version searches filenames and metadata. Document content search is planned.
+Formerly MyFind and Calico Sleuth. [Version 1.1.1](docs/release-1.1.1.md) speeds up filename searches and reduces memory use on large result sets. It includes the [1.1 features](docs/release-1.1.0.md) such as reusable filters, flexible date rules and whole-disk shortcuts. This version searches filenames and metadata. Document content search is planned.
 
 A local desktop file finder for macOS, Windows, and Linux. Built with Rust, Tauri 2, React, and TypeScript.
 

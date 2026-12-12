@@ -1,13 +1,16 @@
-use crate::search::{FileEntry, Query, Rule};
+#[cfg(test)]
+use crate::search::FileEntry;
+use crate::search::{kind, millis, Query, Rule};
 use regex::{Regex, RegexBuilder};
-use std::{borrow::Cow, path::Path};
+use std::{borrow::Cow, fs::Metadata, path::Path};
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 #[derive(Debug)]
 pub struct Matcher {
     any: bool,
     fold: Fold,
-    rules: Vec<Condition>,
+    path_rules: Vec<Condition>,
+    metadata_rules: Vec<Condition>,
 }
 
 impl Matcher {
@@ -17,24 +20,145 @@ impl Matcher {
             diacritics_sensitive: q.diacritics_sensitive,
             turkish: q.language == "tr",
         };
-        let rules = q
-            .rules
-            .iter()
-            .map(|r| Condition::compile(r, &fold))
-            .collect::<Result<_, _>>()?;
-        Ok(Self {
+        let mut matcher = Self {
             any: q.any,
             fold,
-            rules,
-        })
+            path_rules: Vec::new(),
+            metadata_rules: Vec::new(),
+        };
+        for rule in &q.rules {
+            let condition = Condition::compile(rule, &matcher.fold)?;
+            if condition.path_only() {
+                matcher.path_rules.push(condition);
+            } else {
+                matcher.metadata_rules.push(condition);
+            }
+        }
+        Ok(matcher)
     }
 
-    pub fn matches(&self, f: &FileEntry) -> bool {
-        let test = |r: &Condition| r.matches(f, &self.fold);
-        if self.any && !self.rules.is_empty() {
-            self.rules.iter().any(test)
+    fn test(&self, rules: &[Condition], item: &Candidate) -> bool {
+        let check = |r: &Condition| r.matches(item, &self.fold);
+        if self.any {
+            rules.iter().any(check)
         } else {
-            self.rules.iter().all(test)
+            rules.iter().all(check)
+        }
+    }
+
+    /// A mixed OR can always be rescued by a metadata rule. In that case
+    /// defer the entire test until metadata is available.
+    pub fn could_match_path(&self, path: &Path) -> bool {
+        self.path_rules.is_empty()
+            || (self.any && !self.metadata_rules.is_empty())
+            || self.test(&self.path_rules, &Candidate::Path(path))
+    }
+
+    /// Only for the same path that just passed could_match_path.
+    pub fn matches_after_path(&self, path: &Path, meta: &Metadata, size: Option<u64>) -> bool {
+        if self.metadata_rules.is_empty() {
+            return true;
+        }
+        let item = Candidate::WithMetadata(path, meta, size);
+        self.test(&self.metadata_rules, &item) || (self.any && self.test(&self.path_rules, &item))
+    }
+
+    pub fn matches_path(&self, path: &Path, meta: &Metadata, size: Option<u64>) -> bool {
+        self.could_match_path(path) && self.matches_after_path(path, meta, size)
+    }
+
+    #[cfg(test)]
+    pub fn matches(&self, f: &FileEntry) -> bool {
+        let item = Candidate::Entry(f);
+        if self.any {
+            (self.path_rules.is_empty() && self.metadata_rules.is_empty())
+                || self.test(&self.path_rules, &item)
+                || self.test(&self.metadata_rules, &item)
+        } else {
+            self.test(&self.path_rules, &item) && self.test(&self.metadata_rules, &item)
+        }
+    }
+}
+
+// Only decode the component or timestamp used by a rule. UTF-8 paths and
+// names stay borrowed, including when a non-UTF-8 parent contains a valid name.
+enum Candidate<'a> {
+    Path(&'a Path),
+    WithMetadata(&'a Path, &'a Metadata, Option<u64>),
+    #[cfg(test)]
+    Entry(&'a FileEntry),
+}
+
+impl Candidate<'_> {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Path(path) | Self::WithMetadata(path, ..) => path,
+            #[cfg(test)]
+            Self::Entry(f) => Path::new(&f.path),
+        }
+    }
+
+    fn name(&self) -> Cow<'_, str> {
+        #[cfg(test)]
+        if let Self::Entry(f) = self {
+            return Cow::Borrowed(&f.name);
+        }
+        let path = self.path();
+        path.file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+    }
+
+    fn stem(&self) -> Cow<'_, str> {
+        #[cfg(test)]
+        if let Self::Entry(f) = self {
+            return Path::new(&f.name)
+                .file_stem()
+                .unwrap_or(f.name.as_ref())
+                .to_string_lossy();
+        }
+        let path = self.path();
+        path.file_stem()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+    }
+
+    fn extension(&self) -> Cow<'_, str> {
+        #[cfg(test)]
+        if let Self::Entry(f) = self {
+            return Cow::Borrowed(&f.extension);
+        }
+        self.path()
+            .extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+    }
+
+    fn kind(&self) -> &str {
+        match self {
+            Self::WithMetadata(_, meta, _) => kind(meta),
+            #[cfg(test)]
+            Self::Entry(f) => &f.kind,
+            Self::Path(_) => unreachable!("kind requires metadata"),
+        }
+    }
+
+    fn number(&self, field: &NumberField) -> Option<u64> {
+        match self {
+            Self::WithMetadata(_, meta, size) => match field {
+                NumberField::Size => Some(size.unwrap_or_else(|| meta.len())),
+                NumberField::Modified => Some(meta.modified().map(millis).unwrap_or(0)),
+                NumberField::Created => meta.created().ok().map(millis),
+                NumberField::Accessed => meta.accessed().ok().map(millis),
+            },
+            #[cfg(test)]
+            Self::Entry(f) => match field {
+                NumberField::Size => Some(f.size),
+                NumberField::Modified => Some(f.modified),
+                NumberField::Created => f.created,
+                NumberField::Accessed => f.accessed,
+            },
+            Self::Path(_) => unreachable!("numeric fields require metadata"),
         }
     }
 }
@@ -47,16 +171,16 @@ struct Fold {
 }
 
 impl Fold {
-    fn text<'a>(&self, text: &'a str, regex: bool) -> Cow<'a, str> {
+    fn with_text<T>(&self, text: &str, regex: bool, apply: impl FnOnce(&str) -> T) -> T {
         // The regex engine handles its own case flags. Lowercasing regex source
         // would change escapes such as \D and break Unicode property names.
         let lower = !self.case_sensitive && !regex;
         if text.is_ascii() {
-            if !lower || !text.bytes().any(|b| b.is_ascii_uppercase()) {
-                return Cow::Borrowed(text);
+            if !lower {
+                return apply(text);
             }
             if !self.turkish || !text.contains('I') {
-                return Cow::Owned(text.to_ascii_lowercase());
+                return with_ascii_lowercase(text, apply);
             }
         }
         // Compose first so an I followed by a combining dot is treated as İ
@@ -71,18 +195,42 @@ impl Fold {
         if !self.diacritics_sensitive {
             s = s.nfd().filter(|c| !is_combining_mark(*c)).nfc().collect();
         }
-        Cow::Owned(s)
+        apply(&s)
     }
+}
+
+// Mixed-case file names and extensions are common. Borrow lowercase text as
+// is, and keep short conversions on the stack even for case-insensitive globs.
+fn with_ascii_lowercase<T>(text: &str, apply: impl FnOnce(&str) -> T) -> T {
+    if !text.bytes().any(|b| b.is_ascii_uppercase()) {
+        return apply(text);
+    }
+    if text.len() > 256 {
+        return apply(&text.to_ascii_lowercase());
+    }
+    let mut buffer = [0; 256];
+    let bytes = &mut buffer[..text.len()];
+    bytes.copy_from_slice(text.as_bytes());
+    bytes.make_ascii_lowercase();
+    apply(std::str::from_utf8(bytes).expect("ASCII folding preserves UTF-8"))
 }
 
 #[derive(Debug)]
 enum Condition {
-    Number(fn(&FileEntry) -> Option<u64>, Comparison),
+    Number(NumberField, Comparison),
     Text {
         field: TextField,
         pattern: Pattern,
         negate: bool,
     },
+}
+
+#[derive(Debug)]
+enum NumberField {
+    Size,
+    Modified,
+    Created,
+    Accessed,
 }
 
 #[derive(Debug)]
@@ -99,10 +247,10 @@ enum TextField {
 impl Condition {
     fn compile(r: &Rule, fold: &Fold) -> Result<Self, String> {
         let field = match r.field.as_str() {
-            "size" => return Ok(Self::Number(|f| Some(f.size), Comparison::compile(r)?)),
-            "modified" => return Ok(Self::Number(|f| Some(f.modified), Comparison::compile(r)?)),
-            "created" => return Ok(Self::Number(|f| f.created, Comparison::compile(r)?)),
-            "accessed" => return Ok(Self::Number(|f| f.accessed, Comparison::compile(r)?)),
+            "size" => return Ok(Self::Number(NumberField::Size, Comparison::compile(r)?)),
+            "modified" => return Ok(Self::Number(NumberField::Modified, Comparison::compile(r)?)),
+            "created" => return Ok(Self::Number(NumberField::Created, Comparison::compile(r)?)),
+            "accessed" => return Ok(Self::Number(NumberField::Accessed, Comparison::compile(r)?)),
             "name" => TextField::Name,
             "stem" => TextField::Stem,
             "extension" => TextField::Extension,
@@ -119,9 +267,25 @@ impl Condition {
         })
     }
 
-    fn matches(&self, f: &FileEntry, fold: &Fold) -> bool {
+    fn path_only(&self) -> bool {
+        matches!(
+            self,
+            Self::Text {
+                field: TextField::Name
+                    | TextField::Stem
+                    | TextField::Extension
+                    | TextField::Path
+                    | TextField::Folder,
+                ..
+            }
+        )
+    }
+
+    fn matches(&self, f: &Candidate, fold: &Fold) -> bool {
         match self {
-            Self::Number(get, comparison) => get(f).is_some_and(|n| comparison.matches(n)),
+            Self::Number(field, comparison) => {
+                f.number(field).is_some_and(|n| comparison.matches(n))
+            }
             Self::Text {
                 field,
                 pattern,
@@ -129,25 +293,21 @@ impl Condition {
             } => {
                 let test = |s: &str| pattern.matches(s, fold);
                 let found = match field {
-                    TextField::Name => test(&f.name),
-                    TextField::Stem => test(
-                        Path::new(&f.name)
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or(&f.name),
-                    ),
-                    TextField::Extension => test(&f.extension),
-                    TextField::Path => test(&f.path),
-                    TextField::Kind => test(&f.kind),
-                    TextField::Category if f.kind == "file" => test(category(&f.extension)),
+                    TextField::Name => test(&f.name()),
+                    TextField::Stem => test(&f.stem()),
+                    TextField::Extension => test(&f.extension()),
+                    TextField::Path => test(&f.path().to_string_lossy()),
+                    TextField::Kind => test(f.kind()),
+                    TextField::Category if f.kind() == "file" => test(category(&f.extension())),
                     TextField::Category => return false,
                     // Apply negation after examining all ancestors. An excluded
                     // directory anywhere in the path must reject the entry.
-                    TextField::Folder => Path::new(&f.path)
+                    TextField::Folder => f
+                        .path()
                         .ancestors()
                         .skip(1)
-                        .filter_map(|p| p.file_name()?.to_str())
-                        .any(test),
+                        .filter_map(Path::file_name)
+                        .any(|s| test(&s.to_string_lossy())),
                 };
                 found != *negate
             }
@@ -221,13 +381,15 @@ impl Pattern {
     fn compile(r: &Rule, fold: &Fold) -> Result<Self, String> {
         let op = r.op.as_str();
         if matches!(op, "regex" | "not_regex") {
-            return RegexBuilder::new(&fold.text(&r.value, true))
-                .case_insensitive(!fold.case_sensitive)
-                .build()
-                .map(Self::Regex)
-                .map_err(|e| e.to_string());
+            return fold.with_text(&r.value, true, |pattern| {
+                RegexBuilder::new(pattern)
+                    .case_insensitive(!fold.case_sensitive)
+                    .build()
+                    .map(Self::Regex)
+                    .map_err(|e| e.to_string())
+            });
         }
-        let value = fold.text(&r.value, false);
+        let value = fold.with_text(&r.value, false, str::to_owned);
         if op == "glob" {
             let escaped = regex::escape(&value)
                 .replace("\\*", ".*")
@@ -269,7 +431,7 @@ impl Pattern {
                 .map(str::to_owned)
                 .collect::<Vec<_>>()
         } else {
-            vec![value.into_owned()]
+            vec![value]
         };
         if values.is_empty() {
             return Err("Enter at least one list item".into());
@@ -278,23 +440,22 @@ impl Pattern {
     }
 
     fn matches(&self, s: &str, fold: &Fold) -> bool {
-        let s = fold.text(s, matches!(self, Self::Regex(_)));
-        match self {
+        fold.with_text(s, matches!(self, Self::Regex(_)), |s| match self {
             Self::ContainsAll(terms) => terms.iter().all(|v| s.contains(v)),
-            Self::Words(words) => words.iter().all(|re| re.is_match(&s)),
+            Self::Words(words) => words.iter().all(|re| re.is_match(s)),
             Self::Any(op, values) => values.iter().any(|v| match op {
                 LiteralOp::Contains => s.contains(v),
                 LiteralOp::Starts => s.starts_with(v),
                 LiteralOp::Ends => s.ends_with(v),
-                LiteralOp::Equals => s == *v,
+                LiteralOp::Equals => s == v,
             }),
-            Self::Regex(re) | Self::Glob(re) => re.is_match(&s),
-        }
+            Self::Regex(re) | Self::Glob(re) => re.is_match(s),
+        })
     }
 }
 
 fn category(extension: &str) -> &'static str {
-    match extension.to_ascii_lowercase().as_str() {
+    with_ascii_lowercase(extension, |ext| match ext {
         "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "svg" | "heic"
         | "heif" | "avif" | "ico" | "raw" | "dng" | "cr2" | "nef" | "psd" => "image",
         "mp4" | "m4v" | "mov" | "avi" | "mkv" | "webm" | "wmv" | "flv" | "mpeg" | "mpg" | "3gp"
@@ -313,7 +474,7 @@ fn category(extension: &str) -> &'static str {
         | "hpp" | "cs" | "rs" | "go" | "swift" | "kt" | "php" | "sh" | "ps1" | "sql" | "html"
         | "css" | "json" | "xml" | "yml" | "yaml" => "code",
         _ => "other",
-    }
+    })
 }
 
 #[cfg(test)]
@@ -363,6 +524,125 @@ mod tests {
         Matcher::compile(&query(field, op, value))
             .unwrap()
             .matches(f)
+    }
+
+    #[test]
+    fn prefilter_rejects_only_definite_nonmatches() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Report.PDF");
+        std::fs::write(&path, b"123").unwrap();
+        let meta = path.symlink_metadata().unwrap();
+        // The first two columns are the prefilter and final answers. Check
+        // both entry points so the staged and single-pass scans cannot diverge.
+        let check = |q: &Query, possible: bool, found: bool| {
+            let matcher = Matcher::compile(q).unwrap();
+            let passed = matcher.could_match_path(&path);
+            assert_eq!(passed, possible);
+            assert_eq!(matcher.matches_path(&path, &meta, None), found);
+            if passed {
+                assert_eq!(matcher.matches_after_path(&path, &meta, None), found);
+            }
+        };
+        let mut q = query("extension", "equals", "png");
+        check(&q, false, false);
+        q.rules.extend(query("size", "equals", "3").rules);
+        check(&q, false, false);
+        q.any = true;
+        check(&q, true, true);
+        q.rules[1].value = "4".into();
+        check(&q, true, false);
+        q.rules[0].value = "pdf".into();
+        check(&q, true, true);
+        q.any = false;
+        check(&q, true, false);
+        q.rules.pop();
+        q.rules.extend(query("stem", "not_regex", "^Report$").rules);
+        check(&q, false, false);
+        q.any = true;
+        check(&q, true, true);
+        q.rules[0].value = "jpg".into();
+        check(&q, false, false);
+        q.rules.clear();
+        check(&q, true, true);
+        q.any = false;
+        check(&q, true, true);
+    }
+
+    #[test]
+    fn staged_matching_defers_metadata_and_uses_final_folder_sizes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("folder.jpg");
+        std::fs::create_dir(&path).unwrap();
+        let meta = path.symlink_metadata().unwrap();
+        let bytes = meta.len() + 1;
+        let timestamp = millis(meta.modified().unwrap());
+        let mut q = query("kind", "equals", "folder");
+        q.rules
+            .extend(query("size", "equals", &bytes.to_string()).rules);
+        q.rules
+            .extend(query("modified", "equals", &timestamp.to_string()).rules);
+        let m = Matcher::compile(&q).unwrap();
+        assert!(m.could_match_path(&path));
+        assert!(!m.matches_after_path(&path, &meta, None));
+        assert!(m.matches_after_path(&path, &meta, Some(bytes)));
+        assert!(m.matches_path(&path, &meta, Some(bytes)));
+
+        let category = Matcher::compile(&query("category", "equals", "image")).unwrap();
+        assert!(category.could_match_path(&path));
+        assert!(!category.matches_path(&path, &meta, None));
+        let image = path.join("photo.JPG");
+        std::fs::write(&image, b"").unwrap();
+        assert!(category.matches_path(&image, &image.symlink_metadata().unwrap(), None));
+    }
+
+    #[test]
+    fn prefilter_borrows_names_and_matches_individual_ancestor_folders() {
+        let path = Path::new("/Reports/Current/Cafe\u{301}.tar.gz");
+        let item = Candidate::Path(path);
+        assert!(matches!(item.name(), Cow::Borrowed(_)));
+        assert!(matches!(item.stem(), Cow::Borrowed(_)));
+        assert!(matches!(item.extension(), Cow::Borrowed(_)));
+        let mut q = query("name", "glob", "Café.*");
+        q.rules.extend(query("extension", "equals", "gz").rules);
+        q.rules.extend(query("stem", "equals", "Café.tar").rules);
+        q.rules.extend(query("path", "contains", "Current").rules);
+        q.rules.extend(query("folder", "equals", "Reports").rules);
+        assert!(Matcher::compile(&q).unwrap().could_match_path(path));
+        q.rules
+            .extend(query("folder", "not_contains", "Reports").rules);
+        assert!(!Matcher::compile(&q).unwrap().could_match_path(path));
+    }
+
+    #[test]
+    fn short_and_long_paths_have_identical_case_handling() {
+        for len in [255, 256, 257, 512] {
+            let path = format!("{}FILE.PDF", "A".repeat(len - 8));
+            let mut q = query("path", "ends", "file.pdf");
+            assert!(Matcher::compile(&q)
+                .unwrap()
+                .could_match_path(Path::new(&path)));
+            q.case_sensitive = true;
+            assert!(!Matcher::compile(&q)
+                .unwrap()
+                .could_match_path(Path::new(&path)));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prefilter_handles_non_utf8_like_displayed_results() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        let path = Path::new(OsStr::from_bytes(b"parent\xff/file\xfe.txt"));
+        let mut q = query("folder", "equals", "parent\u{fffd}");
+        q.rules
+            .extend(query("stem", "equals", "file\u{fffd}").rules);
+        q.rules
+            .extend(query("name", "equals", "file\u{fffd}.txt").rules);
+        assert!(Matcher::compile(&q).unwrap().could_match_path(path));
+        assert!(matches!(
+            Candidate::Path(path).extension(),
+            Cow::Borrowed("txt")
+        ));
     }
 
     #[test]

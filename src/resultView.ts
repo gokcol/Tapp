@@ -1,0 +1,103 @@
+import type { FileRow } from './components/ResultActions';
+
+type SortedBy = { sort: string; ascending: boolean };
+type ResultView = SortedBy & {
+  rows: FileRow[];     // Discovery order for exports and stable ties when changing columns.
+  sorted: FileRow[];
+  visible: FileRow[];  // Aliases sorted unless a result filter is applied.
+  filter: string;
+};
+type Action =
+  | { type: 'clear' }
+  | { type: 'append'; rows: FileRow[] }
+  | { type: 'sort'; field: string }
+  | { type: 'filter'; text: string }
+  | { type: 'remove'; path: string };
+
+export const emptyView: ResultView = {
+  rows: [], sorted: [], visible: [], filter: '', sort: 'name', ascending: true,
+};
+
+const names = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+function comparator({ sort, ascending }: SortedBy) {
+  const direction = ascending ? 1 : -1;
+  return (a: FileRow, b: FileRow) => {
+    const diff = sort === 'size' ? a.size - b.size : sort === 'modified' ? a.modified - b.modified : 0;
+    return (diff || names.compare(a.name, b.name) || names.compare(a.path, b.path)) * direction;
+  };
+}
+
+// Both inputs are sorted. The older row wins equal comparisons, just as if
+// we had performed one stable sort over all rows in discovery order.
+function merge(previous: FileRow[], added: FileRow[], compare: ReturnType<typeof comparator>) {
+  if (!previous.length) return added;
+  if (!added.length) return previous;
+  if (compare(previous[previous.length - 1], added[0]) <= 0) return previous.concat(added);
+  if (compare(added[added.length - 1], previous[0]) < 0) return added.concat(previous);
+
+  const merged = new Array<FileRow>(previous.length + added.length);
+  let i = 0, out = 0;
+  for (const row of added) {
+    // For a small incoming batch, skip long runs of older rows with a
+    // binary search instead of doing thousands of locale comparisons.
+    if (previous.length > added.length * 8) {
+      let low = i, high = previous.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (compare(previous[mid], row) <= 0) low = mid + 1;
+        else high = mid;
+      }
+      while (i < low) merged[out++] = previous[i++];
+    } else {
+      while (i < previous.length && compare(previous[i], row) <= 0) merged[out++] = previous[i++];
+    }
+    merged[out++] = row;
+  }
+  while (i < previous.length) merged[out++] = previous[i++];
+  return merged;
+}
+
+function filterRows(rows: FileRow[], filter: string) {
+  if (!filter) return rows;
+  const term = filter.toLocaleLowerCase();
+  return rows.filter(row => row.path.toLocaleLowerCase().includes(term) || row.name.toLocaleLowerCase().includes(term));
+}
+
+export function exportRows(view: ResultView) {
+  return filterRows(view.rows, view.filter);
+}
+
+export function updateView(view: ResultView, action: Action): ResultView {
+  switch (action.type) {
+    case 'clear':
+      return { ...emptyView, sort: view.sort, ascending: view.ascending };
+    case 'append': {
+      if (!action.rows.length) return view;
+      const compare = comparator(view);
+      const added = action.rows.slice().sort(compare);
+      const sorted = merge(view.sorted, added, compare);
+      const visible = view.filter ? merge(view.visible, filterRows(added, view.filter), compare) : sorted;
+      return { ...view, rows: view.rows.concat(action.rows), sorted, visible };
+    }
+    case 'sort': {
+      const sort = action.field;
+      const ascending = sort === view.sort ? !view.ascending : true;
+      const sorted = view.rows.slice().sort(comparator({ sort, ascending }));
+      return { ...view, sort, ascending, sorted, visible: filterRows(sorted, view.filter) };
+    }
+    case 'filter': {
+      // Extending the folded substring can only narrow the previous matches.
+      // No need to retain lowercase copies of all filenames and paths.
+      const term = action.text.toLocaleLowerCase();
+      const previous = view.filter.toLocaleLowerCase();
+      const visible = term === previous ? view.visible :
+        filterRows(term.includes(previous) ? view.visible : view.sorted, action.text);
+      return { ...view, filter: action.text, visible };
+    }
+    case 'remove': {
+      const keep = (row: FileRow) => row.path !== action.path;
+      const sorted = view.sorted.filter(keep);
+      return { ...view, rows: view.rows.filter(keep), sorted, visible: view.filter ? view.visible.filter(keep) : sorted };
+    }
+  }
+}
