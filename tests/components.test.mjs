@@ -1909,3 +1909,45 @@ test('Explore bounds the file picker and discards late results after stopping or
   await act(async () => resolve(report({})));
   assert.equal(container.querySelector('.explore'), null);
 });
+
+test('Smart detects a conflicting empty extension then searches the full year using only file metadata', async () => {
+  await change(queryScope(), 'smart');
+  const text = 'show me pdf files which were created in 2024 and size is greated than 1 MB';
+  await change(queryInput(), text);
+  await click(button('Rules (4)'));
+  await click(button('Add rule'));
+  await change(ruleControl('Attribute', 5), 'extension');
+  assert.equal(ruleControl('Value', 5).placeholder, 'No extension');
+  await press(queryInput(), 'Enter');
+  assert.equal(searches().length, 0);
+  assert.match(container.querySelector('footer').textContent, /Rule 5 requires no extension/);
+  await click(button('Remove rule', container.querySelector('[aria-label="Rule 5"]')));
+  await press(queryInput(), 'Enter');
+  const { query } = lastSearch();
+  assert.equal(query.any, false);
+  assert.equal(query.mode, 'hybrid');
+  assert.deepEqual(query.rules, [
+    { field: 'extension', op: 'equals', value: 'pdf' },
+    { field: 'size', op: 'greater', value: '1000000' },
+    { field: 'created', op: 'after', value: String(new Date(2024, 0, 1).getTime() - 1) },
+    { field: 'created', op: 'before', value: String(new Date(2025, 0, 1).getTime()) },
+  ]);
+  assert.equal(queryInput().value, text);
+  await results([]);
+  assert.doesNotMatch(container.querySelector('.empty-state').textContent, /OCR/);
+});
+
+test('Match any still supports a PDF or an extensionless item', async () => {
+  await change(queryScope(), 'smart');
+  await change(queryInput(), 'PDFs');
+  await click(button('Rules (1)'));
+  await click(button('Add rule'));
+  await change(ruleControl('Attribute', 2), 'extension');
+  await change(container.querySelector('[aria-label="Match rules"]'), 'any');
+  await press(queryInput(), 'Enter');
+  assert.equal(lastSearch().query.any, true);
+  assert.deepEqual(lastSearch().query.rules, [
+    { field: 'extension', op: 'equals', value: 'pdf' },
+    { field: 'extension', op: 'equals', value: '' },
+  ]);
+});

@@ -94,6 +94,8 @@ Use explicit operators between terms. `NEAR/n` accepts two words or quoted phras
 
 Choose **Smart** and type `PDFs about security audits in Germany during the last two years`. Tapp Find shows editable rules for the topic, extension and modification window. The date checks the file timestamp. Germany is part of the topic, so a result can mention a different country. Use **Content** or a separate required text rule when a particular word must appear.
 
+For a file-only search, try `Show me PDF files created in 2024 and larger than 1 MB`. Smart checks the extension, local creation date and size without reading the document text. One MB is 1,000,000 bytes. The year stays fixed when you save the filter. A year in a topic such as `reports about inflation in 2024` stays part of the topic unless you specify a timestamp such as `created in 2024` or `modified in 2024`.
+
 The parser recognizes one format, one explicit size comparison and one date window in English, German, French, Spanish and Turkish. Set the search language to match the request. Double quotes protect topic text from interpretation. Saved searches recalculate relative periods when run. You can also choose **Smart** in **Search within results**.
 
 - Without a model, Smart ranks nearby terms and recognizes common equivalents across the five languages. The built-in dictionary covers 32 groups, including travel, invoices, security audits and some country names. Other topics depend on the actual words.

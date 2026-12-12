@@ -10,7 +10,12 @@ const grammar = {
     recent: '(?:last|past) (?:N )?U',
     units: ['hours?', 'days?', 'weeks?', 'months?', 'years?'],
     numbers: ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'],
-    less: 'smaller than|less than|under', greater: 'more than|bigger than',
+    less: 'smaller than|less than|under', greater: 'more than|bigger than|greate[rd] than',
+    // Consume connective words only as part of a complete metadata clause.
+    dateLead: '(?:and )?(?:(?:which|that) )?(?:(?:were|was|have been|has been) )?',
+    sizeLead: '(?:and )?(?:(?:which|that) (?:are|is) )?(?:(?:with|whose) )?' +
+      '(?:(?:(?:the|a|their|its) )?(?:file )?size(?:(?: is| of)? |(?=[<>])))?',
+    yearAfter: '(?:(?:in|during) (?:the year )?)?',
     modified: 'updated|edited',
   },
   de: {
@@ -20,6 +25,8 @@ const grammar = {
     recent: '(?:letzte[nmrs]?|vergangene[nmrs]?) (?:N )?U',
     units: ['stunden?', 'tag(?:e|en)?', 'wochen?', 'monat(?:e|en)?', 'jahr(?:e|en)?'],
     numbers: ['ein[esmnr]?', 'zwei', 'drei', 'vier', 'fünf', 'sechs', 'sieben', 'acht', 'neun', 'zehn'],
+    yearAfter: '(?:(?:im jahr|in) )?', yearBefore: '(?:(?:im jahr|in) )?',
+    sizeLead: '(?:und )?', dateLead: '(?:und )?',
     less: 'kleiner als|unter', greater: 'mehr als', modified: 'aktualisiert|bearbeitet',
   },
   fr: {
@@ -29,6 +36,7 @@ const grammar = {
     recent: '(?:(?:N )?derni(?:er|ère)s?|derni(?:er|ère)s? N) U',
     units: ['heures?', 'jours?', 'semaines?', 'mois', 'ans?|années?'],
     numbers: ['une?', 'deux', 'trois', 'quatre', 'cinq', 'six', 'sept', 'huit', 'neuf', 'dix'],
+    yearAfter: 'en ', dateLead: '(?:et )?', sizeLead: '(?:et )?(?:de )?',
     less: 'moins de|plus petits? que', greater: 'plus grands? que',
     created: 'créées?', modified: 'modifiées?|mis à jour',
   },
@@ -39,6 +47,7 @@ const grammar = {
     recent: 'últim[oa]s? (?:N )?U',
     units: ['horas?', 'días?', 'semanas?', 'mes(?:es)?', 'años?'],
     numbers: ['un[oa]?', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve', 'diez'],
+    yearAfter: 'en ', dateLead: '(?:y )?', sizeLead: '(?:y )?(?:de )?',
     less: 'menos de|menor(?:es)? de', greater: 'mayor(?:es)? de',
     created: 'creadas?', modified: 'modificadas?|actualizad[oa]s?',
   },
@@ -49,6 +58,7 @@ const grammar = {
     units: ['saat(?:te(?:ki)?|lik)?', 'gün(?:de(?:ki)?|lük)?', 'hafta(?:da(?:ki)?|lık)?',
       'ay(?:da(?:ki)?|lık)?', 'yıl(?:da(?:ki)?|lık)?|sene(?:de(?:ki)?)?'],
     numbers: ['bir', 'iki', 'üç', 'dört', 'beş', 'altı', 'yedi', 'sekiz', 'dokuz', 'on'],
+    yearBefore: '', yearSuffix: "(?: yılında|['’](?:de|da|te|ta))?", dateLead: '(?:ve )?', sizeLead: '(?:ve )?',
     less: 'küçük', greater: 'fazla', modified: 'güncellenen|düzenlenen',
   },
 };
@@ -65,6 +75,15 @@ function compile(lang, pack) {
   const g = grammar[lang] ?? {};
   const created = alternatives(pack.created, g.created);
   const field = alternatives(created, pack.modified, g.modified);
+  const fieldLead = g.dateLead ?? '';
+  // A bare year can be part of a topic. Require an explicit timestamp field.
+  const year = '(?<year>[1-9][0-9]{3})';
+  const timestamp = '(?<field>' + field + ')';
+  const calendar = [];
+  if (g.yearAfter !== undefined) calendar.push(whole(fieldLead + timestamp + ' ' + g.yearAfter + year));
+  if (g.yearBefore !== undefined) {
+    calendar.push(whole(fieldLead + g.yearBefore + year + (g.yearSuffix ?? '') + ' ' + timestamp));
+  }
   const periods = [pack.month, pack.week];
   if (g.recent) {
     const n = alternatives('\\d{1,4}', ...g.numbers);
@@ -80,13 +99,16 @@ function compile(lang, pack) {
     '(?:\\*?\\.)?(?<ext>pdf|' + formats + ')', '(?<app>word|excel|powerpoint)');
   const file = g.files ? alternatives(g.files) : null;
   return {
-    date: whole('(?:(?<before>' + field + ') )?' + (g.during ?? '') +
+    calendar,
+    date: whole('(?:' + fieldLead + '(?<before>' + field + ') )?' + (g.during ?? '') +
       '(?<period>' + period + ')(?: (?<after>' + field + '))?'),
     created: exactly(created), month: exactly(pack.month), week: exactly(pack.week),
     numbers: g.numbers?.map(exactly), units: g.units?.map(exactly),
-    size: whole(lang === 'tr' ? size + "(?:['’]?(?:den|dan|ten|tan))? " + comparison : comparison + ' ?' + size),
+    size: whole((g.sizeLead ?? '') + (lang === 'tr'
+      ? size + "(?:['’]?(?:den|dan|ten|tan))? " + comparison : comparison + ' ?' + size)),
     format: whole(file ? '(?:(?<prefix>' + file + ') )?' + type + '(?:[ -](?<suffix>' + file + '))?' : type),
     request: g.request && new RegExp('^(?:' + g.request + ') ', 'iu'),
+    commandOnly: (g.request || g.end) && exactly(alternatives(g.request, g.end)),
     subject: g.about && new RegExp('^(?:' + file + ' )?(?:' + g.about + ') ', 'iu'),
     topicEnds: g.about && !g.end ? new RegExp('(?:^| )(?:' + g.about + ')$', 'iu') : undefined,
     fileOnly: file && exactly(file),
@@ -142,6 +164,7 @@ export function parseSmart(text, language = 'en', now = new Date(), custom = {})
     if (!match || !consume(match, normalized)) return;
     topic = (topic.slice(0, match.index) + ' ' + topic.slice(match.index + match[0].length))
       .replace(/ +/g, ' ').trim();
+    return true;
   }
 
   take(locale.size, ({ groups: { number, unit, less } }) => {
@@ -150,7 +173,17 @@ export function parseSmart(text, language = 'en', now = new Date(), custom = {})
     rules.push({ field: 'size', op: less ? 'less' : 'greater', value: String(value) });
     return true;
   });
-  take(locale.date, (match, input) => {
+  const fixedYear = locale.calendar.some(pattern => take(pattern, ({ groups }) => {
+    const field = locale.created.test(groups.field) ? 'created' : 'modified';
+    const year = Number(groups.year);
+    // "after" is strict. Include midnight on Jan 1 in the local time zone.
+    rules.push(
+      { field, op: 'after', value: String(new Date(year, 0, 1).getTime() - 1) },
+      { field, op: 'before', value: String(new Date(year + 1, 0, 1).getTime()) },
+    );
+    return true;
+  }));
+  if (!fixedYear) take(locale.date, (match, input) => {
     const { before, after, period } = match.groups;
     if (!before && !after && locale.topicEnds?.test(input.slice(0, match.index).trim())) return false;
     const field = locale.created.test(before ?? after ?? '') ? 'created' : 'modified';
@@ -191,6 +224,7 @@ export function parseSmart(text, language = 'en', now = new Date(), custom = {})
   });
   const hasFilter = !!(monthField || rules.length);
   if (hasFilter) topic = topic.replace(/^[ ,;]+|[ ,;.!?]+$/g, '');
+  if (hasFilter) take(locale.commandOnly);
   take(locale.request);
   take(locale.tail);
   take(locale.subject);

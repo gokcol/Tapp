@@ -88,6 +88,7 @@ function guidance({ field, op }: Rule): string {
   if (field === 'stem') return 'Matches the name without its final extension. For report.pdf, enter report.';
   if (field === 'folder') return 'Search the names of containing folders. Use Path to include the item name.';
   if (field === 'path') return 'Search the full path, including the item name.';
+  if (field === 'extension' && op === 'equals') return 'Use an extension without a dot. A blank value matches items with no extension.';
   if (field === 'extension') return 'Enter the extension without a dot, such as pdf.';
   if (field === 'category') return 'Categories group files by extension.';
   if (field === 'kind') return 'Choose a file, folder or symbolic link.';
@@ -102,6 +103,7 @@ function placeholder({ field, op }: Rule) {
   if (op === 'regex' || op === 'not_regex') return 'Regular expression';
   if (op === 'expression') return '(invoice OR receipt) AND tax';
   if (isContentField(field)) return 'Enter a phrase';
+  if (field === 'extension' && op === 'equals') return 'No extension';
   return field === 'extension' ? 'pdf' : field === 'path' ? 'Path' : field === 'folder' ? 'Folder name' : 'File or folder name';
 }
 
@@ -188,6 +190,7 @@ export function summary(rule: Rule): string {
   const { field, value } = rule;
   const op = displayOp(rule);
   const label = fields[field];
+  if (field === 'extension' && op === 'equals' && !value) return 'No extension';
   if (!value) return label + ' · Set a value';
   let display = '“' + value + '”';
   let comparison = operators(rule)[op];

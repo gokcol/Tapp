@@ -252,6 +252,16 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
       inputRef.current?.focus();
       return false;
     }
+    // An empty exact extension is intentional for extensionless items, but
+    // cannot match a PDF (or any other exact extension) under Match all.
+    const blankExtension = query.rules.findIndex(r => r.field === 'extension' && r.op === 'equals' && !r.value);
+    if (!query.any && blankExtension !== -1 &&
+        query.rules.some(r => r.field === 'extension' && r.op === 'equals' && r.value)) {
+      setAdvanced(true);
+      setStatus('Rule ' + (blankExtension + 1) + ' requires no extension. Remove it or change the other extension rule.');
+      queueMicrotask(() => document.querySelectorAll('.rule')[blankExtension]?.querySelector<HTMLInputElement>('.rule-value input')?.focus());
+      return false;
+    }
     const missing = query.rules.findIndex(r => {
       if (isContentField(r.field) && !r.value.trim()) return true;
       if (r.op === 'within') return !r.value;
@@ -555,7 +565,10 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
             selected={selected} setSelected={setSelected} busy={busy} actions={actions} compact={compact}
             focusFirst={focusFirst} searchId={jobRef.current + filter}
             emptyState={filteredRows.length ? null : <EmptyResults phase={phase} filtered={!!filter && !!rows.length} dirty={dirty}
-              smart={draft.scope === 'smart'} documents={draft.scope === 'smart' || draft.scope === 'content' || draft.scope === 'meaning' || draft.scope === 'expression'} meaning={draft.scope === 'meaning'} expression={draft.scope === 'expression'} hasRules={draft.hasCriteria} error={error} onClearFilter={clearFilter} onEdit={() => setAdvanced(true)}
+              smart={draft.scope === 'smart'} documents={draft.scope === 'smart'
+                ? !query.rules.length || query.rules.some(rule => isContentField(rule.field))
+                : draft.scope === 'content' || draft.scope === 'meaning' || draft.scope === 'expression'}
+              meaning={draft.scope === 'meaning'} expression={draft.scope === 'expression'} hasRules={draft.hasCriteria} error={error} onClearFilter={clearFilter} onEdit={() => setAdvanced(true)}
               onPreset={id => addPreset(id, true)} isApplied={id => draft.presetIndex(id) >= 0}
               onStart={startSearch} onChoose={chooseLocation} canRun={ready} />}
           />

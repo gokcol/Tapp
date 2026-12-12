@@ -166,6 +166,7 @@ try {
   assert.equal(await matches.locator('.preview-location').textContent(), 'Line 2');
   assert.equal(await matches.locator('.match-excerpt mark').textContent(), phrase);
   assert.match(await matches.locator('.match-excerpt').textContent(), /for the opening scene/);
+  await page.screenshot({path:join(output, '04-content-search.png'), animations:'disabled'});
   await query.fill('opening scene');
   await query.press('Enter');
   await status.filter({hasText:/Finished · 1 match.*[1-9]\d* reused/}).waitFor();
@@ -206,6 +207,7 @@ try {
   await explore.getByLabel('Your question').fill('What is used for the opening scene?');
   await explore.getByRole('button', {name:'Ask question'}).click();
   await explore.locator('.quote').filter({hasText:'amber lantern'}).locator('.citation').filter({hasText:'Line 2'}).waitFor();
+  await page.screenshot({path:join(output, '05-explore-ask.png'), animations:'disabled'});
   await explore.getByRole('button', {name:'Close',exact:true}).click();
   await indexSettings.click();
   await page.getByRole('button', {name: 'Clear entire index'}).click();
