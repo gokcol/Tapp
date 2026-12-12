@@ -6,9 +6,9 @@ Tapp Find (formerly MyFind and Calico Sleuth) is a local file-search application
 
 ## Files and searches
 
-When you open the location menu, the app checks mounted volumes and available folder shortcuts on your computer. It reads file names, paths, sizes, types, attributes and timestamps in locations you select. It can query the operating system's local search index. Search results are processed on your computer and are not sent to the developer. Version 1.1 does not search document contents.
+When you open the location menu, the app checks mounted volumes and available folder shortcuts on your computer. It reads file names, paths, sizes, types, attributes and timestamps in locations you select. It can query the operating system's local search index. Search results are processed on your computer and are not sent to the developer. Version 1.2 does not search document contents.
 
-Custom filters (including rules and their options), saved searches (including query text and options), selected search folders, up to 10 favorite folders, up to 10 recent folders, display density, sidebar visibility, and imported language packs are stored locally. You can remove custom filters, saved searches and favorites, and clear recent folders in the app. Opening a result uses your operating system’s default application. Copy actions place the chosen name or path on the system clipboard. CSV exports are written only to the destination you choose and may contain file names and paths; you control whether to share them.
+Custom filters (including rules and their options), saved searches (including query text and options), selected search folders, up to 10 favorite folders, up to 10 recent folders, appearance settings (including display density), sidebar visibility, and imported language packs are stored locally. You can remove custom filters, saved searches and favorites, and clear recent folders in the app. Opening a result uses your operating system’s default application. Copy actions place the chosen name or path on the system clipboard. CSV exports are written only to the destination you choose and may contain file names and paths. You control whether to share them.
 
 ## Accounts and data collection
 

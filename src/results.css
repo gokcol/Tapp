@@ -1,5 +1,5 @@
 .listing {
-  --result-columns: minmax(0, 1fr) 124px 84px;
+  --result-columns: minmax(0, 1fr) 9.5rem 6.5rem;
   --row-inset: 22px;
   container-type: inline-size;
   min-width: 0;
@@ -20,7 +20,7 @@
   border-bottom: 1px solid var(--line);
   color: var(--muted);
   background: var(--panel);
-  font-size: 11px;
+  font-size: calc(1rem - 2px);
   font-weight: 550;
 }
 .columns button {
@@ -32,6 +32,12 @@
 .columns button:hover { color: var(--accent); background: transparent; }
 .columns button svg { width: 13px; height: 13px; color: var(--accent); }
 .listing .column-size { justify-self: end; }
+.row .column-modified, .row .column-size {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
 
 .scroll {
   flex: 1;
@@ -52,7 +58,7 @@
   text-align: left;
   border-radius: 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: calc(1rem - 1px);
   font-variant-numeric: tabular-nums;
   border-bottom: 1px solid var(--line);
 }
@@ -90,10 +96,10 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.filename b { color: var(--ink); font-size: 13px; font-weight: 550; }
+.filename b { color: var(--ink); font-size: 1rem; font-weight: 550; }
 .filename small {
   color: var(--muted);
-  font-size: 11px;
+  font-size: calc(1rem - 2px);
   margin-top: 3px;
   direction: rtl;
   text-align: left;
@@ -123,7 +129,7 @@
 .compact .filename .file-icon svg { width: 16px; height: 16px; }
 
 .details {
-  width: clamp(232px, 23vw, 290px);
+  width: clamp(calc(232px + 8 * var(--text-step, 0px)), 23vw, calc(290px + 8 * var(--text-step, 0px)));
   flex-shrink: 0;
   overflow: auto;
   overscroll-behavior: contain;
@@ -139,20 +145,20 @@
 .details-header {
   justify-content: space-between;
   font-weight: 600;
-  font-size: 13px;
+  font-size: 1rem;
 }
 .details-header button { padding: 5px; margin-right: -5px; color: var(--muted); }
 .details-header svg { width: 15px; height: 15px; }
 .details-name { margin: 15px 0 17px; overflow-wrap: anywhere; user-select: text; }
 .details-name .file-icon { width: 40px; height: 44px; border-radius: 10px; }
 .details-name .file-icon svg { width: 24px; height: 24px; }
-.details-name h3 { font-size: 14px; font-weight: 600; margin: 0 0 4px; }
-.details-kind { font-size: 11.5px; color: var(--muted); }
+.details-name h3 { font-size: calc(1rem + 1px); font-weight: 600; margin: 0 0 4px; }
+.details-kind { font-size: calc(1rem - 1.5px); color: var(--muted); }
 .details dl {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
   gap: 9px 11px;
-  font-size: 11.5px;
+  font-size: calc(1rem - 1.5px);
   line-height: 1.4;
   margin: 15px 0 10px;
   padding: 15px 0;
@@ -165,7 +171,7 @@
 .file-actions { display: flex; flex-direction: column; gap: 2px; }
 .file-actions button {
   color: var(--ink);
-  font-size: 12px;
+  font-size: calc(1rem - 1px);
   font-weight: 450;
   text-align: left;
   padding: 8px 9px;
@@ -182,7 +188,9 @@
 .context-menu {
   position: fixed;
   z-index: 15;
-  width: 222px;
+  width: max-content;
+  min-width: 222px;
+  max-width: calc(100vw - 16px);
   max-height: calc(100vh - 16px);
   overflow: auto;
   padding: 6px;
@@ -203,18 +211,18 @@
   border-top: 1px solid var(--line);
 }
 
-@container (max-width: 600px) {
+@container (max-width: 46rem) {
   .listing .columns, .listing .row {
     --row-inset: 14px;
-    --result-columns: minmax(0, 1fr) 104px 64px;
+    --result-columns: minmax(0, 1fr) 8rem 5.25rem;
     gap: 8px;
     padding-right: 38px;
   }
   .result-item .row-actions { right: 6px; }
   .filename { gap: 8px; }
 }
-@container (max-width: 450px) {
-  .listing .columns, .listing .row { --result-columns: minmax(0, 1fr) 68px; }
+@container (max-width: 34.5rem) {
+  .listing .columns, .listing .row { --result-columns: minmax(0, 1fr) 5.25rem; }
   .listing .column-modified { display: none; }
 }
 @container (max-width: 290px) {
@@ -222,5 +230,12 @@
   .listing .column-size { display: none; }
 }
 @media (max-width: 900px) {
-  .details { width: 218px; padding-inline: 14px; }
+  .details { width: calc(218px + 8 * var(--text-step, 0px)); padding-inline: 14px; }
+}
+@media (max-height: 680px) {
+  .columns button { padding-block: 6px; }
+  .details { padding-block: 7px 10px; }
+  .details-name { margin-block: 6px 10px; }
+  .details dl { margin-block: 9px 7px; padding-block: 9px; }
+  .details .file-actions button { padding-block: 6px; }
 }

@@ -13,7 +13,7 @@
   z-index: 30;
   left: 0;
   top: calc(100% + 5px);
-  width: 350px;
+  width: clamp(350px, 25rem, 390px);
   max-height: min(560px, calc(100vh - 72px));
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -41,9 +41,10 @@
   text-overflow: ellipsis;
 }
 .location-menu button span { flex: 1; }
+.location-menu button svg { flex: none; }
 .location-menu small {
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: calc(1rem - 1.5px);
   font-weight: 400;
   max-width: 48%;
 }
@@ -55,7 +56,7 @@
 .location-menu p, .location-heading {
   color: var(--muted);
   padding: 5px 9px;
-  font-size: 11.5px;
+  font-size: calc(1rem - 1.5px);
 }
 .location-heading { font-weight: 600; }
 .location-menu .lucide-star { color: var(--favorite); }

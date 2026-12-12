@@ -13,6 +13,7 @@ type Props = {
   busy: boolean;
   actions: FileActions;
   compact: boolean;
+  textSize?: 'default' | 'large' | 'extra';
   folderSizes: boolean;
   searchId: string;
   emptyState: React.ReactNode;
@@ -21,6 +22,11 @@ type Props = {
 
 type Menu = { file: FileRow; x: number; y: number };
 const BUFFER = 5;
+const ROW_HEIGHTS = {
+  default: { normal: 54, compact: 38 },
+  large: { normal: 60, compact: 42 },
+  extra: { normal: 66, compact: 46 },
+};
 const dates = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 
 function FileMenu({ menu, actions, onClose }: {
@@ -79,11 +85,14 @@ function FileMenu({ menu, actions, onClose }: {
 }
 
 export const ResultsList = React.memo(function ResultsList({
-  rows, sort, ascending, sortBy, selected, setSelected, busy, actions, compact, folderSizes, searchId, emptyState, focusFirst,
+  rows, sort, ascending, sortBy, selected, setSelected, busy, actions, compact,
+  textSize = 'default', folderSizes, searchId, emptyState, focusFirst,
 }: Props) {
-  const rowHeight = compact ? 38 : 54;
+  const rowHeight = ROW_HEIGHTS[textSize][compact ? 'compact' : 'normal'];
   const [menu, setMenu] = React.useState<Menu | null>(null);
-  const [offset, setOffset] = React.useState(0);
+  // Store the row index so a density or font change can retain the same
+  // first visible file, even if the browser clamps the old pixel offset.
+  const [topRow, setTopRow] = React.useState(0);
   const [viewportHeight, setViewportHeight] = React.useState(1000);
   const viewportRef = React.useRef<HTMLDivElement>(null);
   const activeRow = React.useRef<HTMLButtonElement>(null);
@@ -92,7 +101,7 @@ export const ResultsList = React.memo(function ResultsList({
   React.useImperativeHandle(focusFirst, () => () => {
     if (!rows.length || !viewportRef.current) return;
     viewportRef.current.scrollTop = 0;
-    setOffset(0);
+    setTopRow(0);
     if (activeRow.current && selected === rows[0]) {
       activeRow.current.focus({ preventScroll: true });
     } else {
@@ -107,22 +116,17 @@ export const ResultsList = React.memo(function ResultsList({
     observer.observe(viewportRef.current);
     return () => observer.disconnect();
   }, []);
+  const previous = React.useRef({ searchId, sort, ascending, rowHeight });
   React.useLayoutEffect(() => {
-    setOffset(0);
-    setMenu(null);
-    if (viewportRef.current) viewportRef.current.scrollTop = 0;
-  }, [searchId, sort, ascending]);
-  // Keep the same first visible item when switching density.
-  const previousHeight = React.useRef(rowHeight);
-  React.useLayoutEffect(() => {
+    const last = previous.current;
+    const reset = last.searchId !== searchId || last.sort !== sort || last.ascending !== ascending;
+    if (!reset && last.rowHeight === rowHeight) return;
+    previous.current = { searchId, sort, ascending, rowHeight };
     const viewport = viewportRef.current!;
-    if (previousHeight.current !== rowHeight) {
-      viewport.scrollTop = Math.floor(viewport.scrollTop / previousHeight.current) * rowHeight;
-      previousHeight.current = rowHeight;
-      setOffset(viewport.scrollTop);
-      setMenu(null);
-    }
-  }, [rowHeight]);
+    viewport.scrollTop = reset ? 0 : topRow * rowHeight;
+    setTopRow(Math.floor(viewport.scrollTop / rowHeight));
+    setMenu(null);
+  }, [searchId, sort, ascending, rowHeight, topRow]);
   React.useLayoutEffect(() => {
     if (pendingFocus.current) {
       activeRow.current?.focus({ preventScroll: true });
@@ -155,7 +159,7 @@ export const ResultsList = React.memo(function ResultsList({
       else if ((index + 1) * rowHeight > viewport.scrollTop + viewport.clientHeight) {
         viewport.scrollTop = (index + 1) * rowHeight - viewport.clientHeight;
       }
-      setOffset(viewport.scrollTop);
+      setTopRow(Math.floor(viewport.scrollTop / rowHeight));
     } else if (selected && e.key === 'Enter') {
       e.preventDefault();
       if (!e.repeat) (modifier ? actions.onReveal : actions.onOpen)(selected.path);
@@ -169,7 +173,7 @@ export const ResultsList = React.memo(function ResultsList({
     }
   };
 
-  const first = Math.max(0, Math.floor(offset / rowHeight) - BUFFER);
+  const first = Math.max(0, topRow - BUFFER);
   const visible = rows.slice(first, first + Math.ceil(viewportHeight / rowHeight) + BUFFER * 2);
   const SortArrow = ascending ? ArrowUp : ArrowDown;
 
@@ -187,7 +191,7 @@ export const ResultsList = React.memo(function ResultsList({
         </div>}
         <div className="scroll" ref={viewportRef} role="group" tabIndex={rows.length ? 0 : -1} aria-label="Search results"
           aria-busy={busy} onKeyDown={navigate}
-          onScroll={e => { setOffset(e.currentTarget.scrollTop); setMenu(null); }}>
+          onScroll={e => { setTopRow(Math.floor(e.currentTarget.scrollTop / rowHeight)); setMenu(null); }}>
           {!rows.length ? emptyState : (
             <div style={{ height: rows.length * rowHeight, position: 'relative' }}>
               {visible.map((r, i) => {

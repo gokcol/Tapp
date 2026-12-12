@@ -1140,3 +1140,116 @@ test('a new search resets the virtualized viewport to its first results', async 
   assert.equal(scroll.scrollTop, 0);
   assert.match(container.querySelector('.row').textContent, /file-000/);
 });
+
+const appearanceKey = 'myfind-appearance';
+const appearance = () => document.documentElement.dataset;
+const appearanceSelect = name => container.querySelector('dialog select[aria-label="' + name + '"]');
+const currentLook = () => container.querySelector('.sample-title span').textContent;
+
+test('appearance previews preserve the current search, selection and theme until applied or dismissed', async () => {
+  await change(queryInput(), 'report');
+  await click(button('Search'));
+  await results([makeRow(1), makeRow(2)]);
+  await click(container.querySelector('.row'));
+  await press(window, ',', { metaKey: true });
+  assert.equal(button('Classic').getAttribute('aria-pressed'), 'true');
+  await click(button('Dark'));
+  await click(button('Minimal'));
+  assert.equal(currentLook(), 'Minimal');
+  assert.equal(appearance().scheme, 'dark');
+  assert.equal(appearance().toolbar, 'icons');
+  assert.equal(appearance().dividers, 'hide');
+  assert.equal(container.querySelector('.row.selected').style.height, '38px');
+  assert.equal(localStorage.getItem(appearanceKey), null);
+  await click(button('Cancel'));
+  assert.equal(appearance().theme, 'system');
+  assert.equal(appearance().toolbar, 'labels');
+  assert.equal(container.querySelector('.row.selected').style.height, '54px');
+  assert.equal(queryInput().value, 'report');
+  assert.equal(searches().length, 1);
+  await click(button('Appearance settings'));
+  await click(button('Comfortable'));
+  assert.equal(currentLook(), 'Comfortable');
+  assert.equal(appearance().accent, 'calico');
+  assert.equal(appearance().buttons, 'soft');
+  assert.equal(container.querySelector('.row.selected').style.height, '60px');
+  await act(async () => container.querySelector('dialog').dispatchEvent(new Event('cancel')));
+  assert.equal(container.querySelector('dialog'), null);
+  assert.equal(appearance().accent, 'indigo');
+  assert.equal(localStorage.getItem(appearanceKey), null);
+});
+
+test('custom appearance persists across launches, stays in sync with compact rows and resets on request', async () => {
+  await press(window, ',', { ctrlKey: true });
+  for (const name of ['Light', 'Plum', 'Outline']) await click(button(name));
+  for (const [label, value] of [['Button shape', 'pill'], ['Toolbar', 'icons'], ['Text size', 'extra'],
+    ['Result spacing', 'compact'], ['Row dividers', 'hide']]) await change(appearanceSelect(label), value);
+  assert.equal(currentLook(), 'Custom');
+  await click(button('Apply'));
+  const custom = { theme: 'light', accent: 'plum', buttons: 'outline', corners: 'pill', toolbar: 'icons',
+    text: 'extra', density: 'compact', dividers: 'hide' };
+  assert.deepEqual(JSON.parse(localStorage.getItem(appearanceKey)), custom);
+  assert.equal(localStorage.getItem('myfind-compact'), 'true');
+  await unmount();
+  await mount();
+  for (const [key, value] of Object.entries(custom)) assert.equal(appearance()[key], value);
+  await click(button('Search'));
+  await results([makeRow(1)]);
+  assert.equal(container.querySelector('.row').style.height, '46px');
+  await click(button('Compact rows'));
+  assert.equal(container.querySelector('.row').style.height, '66px');
+  assert.deepEqual(JSON.parse(localStorage.getItem(appearanceKey)), { ...custom, density: 'comfortable' });
+  await click(button('Appearance settings'));
+  assert.equal(appearanceSelect('Result spacing').value, 'comfortable');
+  await click(button('Restore defaults'));
+  assert.equal(currentLook(), 'Classic');
+  await click(button('Close', container.querySelector('dialog')));
+  assert.equal(appearance().accent, 'plum');
+  await click(button('Appearance settings'));
+  await click(button('Restore defaults'));
+  await click(button('Apply'));
+  assert.equal(appearance().theme, 'system');
+  assert.equal(appearance().text, 'default');
+  assert.equal(appearance().accent, 'indigo');
+  assert.equal(localStorage.getItem('myfind-compact'), 'false');
+});
+
+test('legacy compact preference survives upgrades and invalid appearance values are ignored', async () => {
+  await unmount();
+  localStorage.setItem('myfind-compact', 'true');
+  localStorage.setItem(appearanceKey, '{');
+  await mount();
+  assert.equal(appearance().density, 'compact');
+  await unmount();
+  localStorage.setItem(appearanceKey, JSON.stringify({ accent: 'ocean', theme: 'constructor', text: 'huge',
+    dividers: false, toolbar: ['icons'], density: 'comfortable', arbitrary: 'bad' }));
+  await mount();
+  assert.equal(appearance().density, 'comfortable');
+  assert.equal(appearance().accent, 'ocean');
+  assert.equal(appearance().theme, 'system');
+  assert.equal(appearance().text, 'default');
+  assert.equal(appearance().dividers, 'show');
+  assert.equal(appearance().toolbar, 'labels');
+  assert.equal(appearance().arbitrary, undefined);
+});
+
+test('system theme tracks OS changes and unsubscribes during a manual override', async () => {
+  await unmount();
+  const original = window.matchMedia;
+  const media = new window.EventTarget();
+  media.matches = true;
+  window.matchMedia = () => media;
+  try {
+    await mount();
+    assert.equal(appearance().scheme, 'dark');
+    media.matches = false;
+    media.dispatchEvent(new Event('change'));
+    assert.equal(appearance().scheme, 'light');
+    await click(button('Appearance settings'));
+    await click(button('Dark'));
+    media.dispatchEvent(new Event('change'));
+    assert.equal(appearance().scheme, 'dark');
+    await click(button('Cancel'));
+    assert.equal(appearance().scheme, 'light');
+  } finally { window.matchMedia = original; }
+});

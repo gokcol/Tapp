@@ -1,0 +1,51 @@
+/* Keep the mode and language controls together when larger text needs a second row. */
+.search-preferences {
+  display: flex;
+  align-items: center;
+  gap: inherit;
+  margin-left: auto;
+}
+.search-tools { white-space: nowrap; }
+.workspace-bar .appearance-settings svg { width: 17px; height: 17px; }
+.workspace-bar .appearance-settings:hover { color: var(--accent-text); }
+.search-tools .clear-all svg { display: none; }
+.search-tools .mode:has(select:disabled) { opacity: .7; }
+.search-tools .mode select:disabled { cursor: default; }
+
+/* Label visibility never changes the native buttons, selects or file picker. */
+:root[data-toolbar="icons"] .search-header .toolbar-label { display: none; }
+:root[data-toolbar="icons"] .search-tools .clear-all svg { display: block; }
+:root[data-toolbar="icons"] .search-tools :is(button, .choice) {
+  justify-content: center;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 6px 7px;
+  gap: 3px;
+}
+:root[data-toolbar="icons"] .search-tools .choice svg:first-child,
+:root[data-toolbar="icons"] .search-tools button svg,
+:root[data-toolbar="icons"] .save-search svg {
+  width: 17px;
+  height: 17px;
+}
+:root[data-toolbar="icons"] .search-tools .choice .lucide-chevron-down { width: 11px; }
+:root[data-toolbar="icons"] .rules-toggle .toolbar-count {
+  display: inline-block;
+  min-width: 1.5em;
+  padding: 0 .3em;
+  border-radius: 5px;
+  line-height: 1.5;
+  background: var(--tint);
+  color: var(--accent-text);
+  font-size: calc(11px + var(--text-step, 0px));
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+:root[data-toolbar="icons"] .rules-toggle[aria-expanded="true"] .toolbar-count {
+  background: var(--bg);
+}
+
+@media (max-width: 940px) {
+  .search-tools { column-gap: 2px; }
+  .search-tools :is(button, .choice) { padding-inline: 5px; }
+}

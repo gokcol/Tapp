@@ -17,6 +17,8 @@ import { CustomFilters, FilterDialog, FilterDialogState } from './CustomFilters'
 import type { CustomFilter } from '../filterRules';
 import { readFolders, uniqueFolders, pathKey, containingFolder, FOLDER_LIMIT } from '../locations.mjs';
 import { emptyView, exportRows, updateView } from '../resultView';
+import { APPEARANCE_KEY, Appearance, displayAppearance, readAppearance } from '../appearance';
+import { AppearanceDialog } from './AppearanceDialog';
 
 type PendingResults = {
   rows: Row[];
@@ -27,16 +29,21 @@ type PendingResults = {
 };
 const PUBLISH_INTERVAL = 100;
 
-export function AppLayout() {
+export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) => void }) {
   const [roots, setRoots] = useState<string[]>(() => readFolders('myfind-roots', Infinity));
   const [favorites, setFavorites] = useState<string[]>(() => readFolders('myfind-favorites'));
   const [recent, setRecent] = useState<string[]>(() => readFolders('myfind-recent'));
   const [view, dispatch] = React.useReducer(updateView, emptyView);
   const { rows, visible: filteredRows, filter, sort, ascending } = view;
-  const [compact, setCompact] = useState(() => localStorage.getItem('myfind-compact') === 'true');
+  const [appearance, setAppearance] = useState(readAppearance);
   const [showDetails, setShowDetails] = useState(true);
   const [sidebar, setSidebar] = useState(() => localStorage.getItem('myfind-sidebar') !== 'false');
-  const [dialog, setDialog] = useState<'search' | FilterDialogState | null>(null);
+  const [dialog, setDialog] = useState<'search' | FilterDialogState | { type: 'appearance'; value: Appearance } | null>(null);
+  const preview = dialog && dialog !== 'search' && dialog.type === 'appearance' ? dialog.value : null;
+  const display = preview ?? appearance;
+  const compact = display.density === 'compact';
+  React.useLayoutEffect(() => displayAppearance(display), [display]);
+  useEffect(() => onTheme?.(display.theme), [onTheme, display.theme]);
   const [phase, setPhase] = useState<SearchPhase>('idle');
   const [lastQuery, setLastQuery] = useState('');
   const [error, setError] = useState('');
@@ -54,6 +61,13 @@ export function AppLayout() {
     catch { setStatus('Your changes work for this session, but could not be saved.'); }
   }, []);
   const draft = useSearchDraft(roots, persist, setStatus);
+  function saveAppearance(next: Appearance) {
+    setAppearance(next);
+    persist(APPEARANCE_KEY, next);
+    // Keep older versions' quick toggle in sync for downgrades.
+    persist('myfind-compact', next.density === 'compact');
+    setDialog(null);
+  }
   const { query, advanced, setAdvanced } = draft;
   const fingerprint = JSON.stringify(query);
   const dirty = !!lastQuery && lastQuery !== fingerprint;
@@ -121,7 +135,10 @@ export function AppLayout() {
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if (dialog || event.defaultPrevented || event.isComposing) return;
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
+      if ((event.metaKey || event.ctrlKey) && event.key === ',') {
+        event.preventDefault();
+        setDialog({ type: 'appearance', value: appearance });
+      } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
         event.preventDefault();
         inputRef.current?.focus();
         inputRef.current?.select();
@@ -132,7 +149,7 @@ export function AppLayout() {
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, [busy, dialog]);
+  }, [busy, dialog, appearance]);
 
   function clearResults() {
     discardPending();
@@ -326,6 +343,7 @@ export function AppLayout() {
 
       <main>
         <SearchBar
+          onAppearance={() => setDialog({ type: 'appearance', value: appearance })}
           text={draft.text} setText={draft.setText} inputRef={inputRef} onFocusResults={focusResults}
           mode={draft.mode} setMode={draft.setMode} language={draft.language} setLanguage={draft.setLanguage}
           ready={ready} busy={busy} onStart={startSearch} onStop={stopSearch}
@@ -362,14 +380,17 @@ export function AppLayout() {
           </div>
           <span className="spacer" />
           <button className="icon-only" aria-label="Compact rows" title="Compact rows" aria-pressed={compact}
-            onClick={() => { setCompact(!compact); persist('myfind-compact', !compact); }}><List /></button>
+            onClick={() => saveAppearance({ ...appearance, density: compact ? 'comfortable' : 'compact' })}><List /></button>
           <button className="icon-only" aria-label="Show details" title="Show details" aria-pressed={showDetails}
             onClick={() => setShowDetails(!showDetails)}><PanelRight /></button>
-          <button disabled={!filteredRows.length} onClick={exportResults} title="Export visible results as CSV"><Download />Export</button>
+          <button disabled={!filteredRows.length} onClick={exportResults} aria-label="Export" title="Export visible results as CSV">
+            <Download />{display.toolbar === 'labels' && 'Export'}
+          </button>
         </div>}
 
         <div className="results">
           <ResultsList rows={filteredRows} sort={sort} ascending={ascending} sortBy={sortBy}
+            textSize={display.text}
             folderSizes={jobRefOptions.current.calculate_folder_sizes}
             selected={selected} setSelected={setSelected} busy={busy} actions={actions} compact={compact}
             focusFirst={focusFirst} searchId={jobRef.current + filter}
@@ -392,7 +413,9 @@ export function AppLayout() {
         initialName={draft.text.trim().slice(0, 100) || 'Search ' + (draft.saved.length + 1)}
         scope={roots.join(' · ')} onClose={() => setDialog(null)}
         onSave={name => { draft.save(name); setDialog(null); inputRef.current?.focus(); }} />}
-      {dialog && dialog !== 'search' && <FilterDialog state={dialog}
+      {preview && <AppearanceDialog value={preview} onChange={value => setDialog({ type: 'appearance', value })}
+        onApply={() => saveAppearance(preview)} onClose={() => setDialog(null)} />}
+      {dialog && dialog !== 'search' && dialog.type !== 'appearance' && <FilterDialog state={dialog}
         current={draft.currentFilter} filters={draft.filters} onClose={() => setDialog(null)}
         onSave={name => { draft.saveFilter(name); setDialog(null); }}
         onApply={applyFilter} onDelete={item => { draft.deleteFilter(item); setDialog(null); }} />}

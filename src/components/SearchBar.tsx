@@ -1,7 +1,7 @@
 import React from 'react';
 import {
-  BookmarkPlus, ChevronDown, CornerDownLeft, FilePlus2, Languages, Layers,
-  PanelLeft, Plus, Search, SlidersHorizontal, Square, X,
+  BookmarkPlus, ChevronDown, CornerDownLeft, Eraser, FilePlus2, Languages, Layers,
+  PanelLeft, Plus, Search, Settings, SlidersHorizontal, Square, X,
 } from 'lucide-react';
 import { presets } from './SearchTools';
 import { LocationPicker } from './LocationPicker';
@@ -38,6 +38,7 @@ type Props = {
   onClear: () => void;
   hasCriteria: boolean;
   onSave: () => void;
+  onAppearance: () => void;
   sidebar: boolean;
   onToggleSidebar: () => void;
   children: React.ReactNode;
@@ -60,10 +61,15 @@ const examples: Record<string, string> = {
 export function SearchBar({
   text, setText, mode, setMode, language, setLanguage, ready, busy, onStart, onStop, onFocusResults,
   onChooseLocation, roots, inputRef, languages, onImportPack, advanced, ruleCount,
-  onToggleRules, children, onPreset, onClear, hasCriteria, onSave, sidebar, onToggleSidebar,
+  onToggleRules, children, onPreset, onClear, hasCriteria, onSave, onAppearance, sidebar, onToggleSidebar,
   filters, onApplyFilter, onSaveFilter, favorites, recent, onSelect, folderSizes,
 }: Props) {
   const currentMode = modes.find(([key]) => key === mode)!;
+  const modeTitle = 'Search mode · ' + currentMode[1] + ' · ' + (folderSizes
+    ? 'Turn off Calculate folder sizes in Search options to change mode.' : currentMode[2]);
+  const languageTitle = 'Search language · ' + languages[language].name;
+  const rulesTitle = 'Rules (' + ruleCount + ')';
+  const mac = /Mac/.test(navigator.platform);
   const placeholder = examples[language] ? 'Filename or “' + examples[language] + '”' : 'Filename or search phrase…';
 
   return <header className="search-header">
@@ -72,7 +78,12 @@ export function SearchBar({
         aria-expanded={sidebar} aria-controls="sidebar" onClick={onToggleSidebar}><PanelLeft /></button>
       <span className="scope-label">Search in</span>
       <LocationPicker roots={roots} onChoose={onChooseLocation} onSelect={onSelect} recent={recent} favorites={favorites} />
-      <button className="save-search" onClick={onSave} disabled={!roots.length}><BookmarkPlus />Save search</button>
+      <button className="save-search" onClick={onSave} disabled={!roots.length} title="Save search" aria-label="Save search">
+        <BookmarkPlus /><span className="toolbar-label">Save search</span>
+      </button>
+      <button className="icon-only appearance-settings" onClick={onAppearance} aria-label="Appearance settings"
+        aria-haspopup="dialog" aria-keyshortcuts={mac ? 'Meta+,' : 'Control+,'}
+        title={mac ? 'Appearance settings (Cmd+,)' : 'Appearance settings (Ctrl+,)'}><Settings /></button>
     </div>
 
     <div className="searchbox">
@@ -93,7 +104,8 @@ export function SearchBar({
     </div>
 
     <div className="search-tools">
-      <label className="choice quick-add"><Plus />Add filter<ChevronDown />
+      <label className="choice quick-add" title="Add quick filter">
+        <Plus /><span className="toolbar-label">Add filter</span><ChevronDown />
         <select aria-label="Add quick filter" value="" onChange={event => {
           const id = event.target.value;
           if (id === 'save') onSaveFilter();
@@ -110,27 +122,32 @@ export function SearchBar({
           {!!ruleCount && <option value="save">Save current rules as filter…</option>}
         </select>
       </label>
-      <button className="rules-toggle" aria-expanded={advanced} onClick={onToggleRules}>
-        <SlidersHorizontal />Rules ({ruleCount})
+      <button className="rules-toggle" aria-expanded={advanced} onClick={onToggleRules} aria-label={rulesTitle} title={rulesTitle}>
+        <SlidersHorizontal /><span>
+          <span className="toolbar-label">Rules (</span><span className="toolbar-count">{ruleCount}</span><span className="toolbar-label">)</span>
+        </span>
       </button>
-      {hasCriteria && <button className="clear-all" onClick={onClear}>Clear all</button>}
-      <span className="spacer" />
-      <label className="choice mode" title={folderSizes ? 'Folder totals require a thorough scan. Turn them off in Search options to change mode.' : currentMode[2]}>
-        <Layers />{currentMode[1]}<ChevronDown />
-        <select aria-label="Search mode" disabled={folderSizes} value={mode} onChange={e => setMode(e.target.value)}>
-          {modes.map(([key, title, detail]) => <option key={key} value={key}>{title} · {detail}</option>)}
-        </select>
-      </label>
-      <label className="choice language" title="Search language">
-        <Languages /><span>{languages[language].name}</span><ChevronDown />
-        <select aria-label="Search language" value={language} onChange={e => setLanguage(e.target.value)}>
-          {Object.entries(languages).map(([code, pack]) => <option key={code} value={code}>{pack.name}</option>)}
-        </select>
-      </label>
-      <label className="choice import-language" title="Import language pack (.json)">
-        <FilePlus2 />
-        <input type="file" aria-label="Import language pack" accept=".json" onChange={onImportPack} />
-      </label>
+      {hasCriteria && <button className="clear-all" onClick={onClear} aria-label="Clear all" title="Clear all search criteria">
+        <Eraser /><span className="toolbar-label">Clear all</span>
+      </button>}
+      <div className="search-preferences">
+        <label className="choice mode" title={modeTitle}>
+          <Layers /><span className="toolbar-label">{currentMode[1]}</span><ChevronDown />
+          <select aria-label="Search mode" disabled={folderSizes} value={mode} onChange={e => setMode(e.target.value)}>
+            {modes.map(([key, title, detail]) => <option key={key} value={key}>{title} · {detail}</option>)}
+          </select>
+        </label>
+        <label className="choice language" title={languageTitle}>
+          <Languages /><span className="toolbar-label">{languages[language].name}</span><ChevronDown />
+          <select aria-label="Search language" value={language} onChange={e => setLanguage(e.target.value)}>
+            {Object.entries(languages).map(([code, pack]) => <option key={code} value={code}>{pack.name}</option>)}
+          </select>
+        </label>
+        <label className="choice import-language" title="Import language pack (.json)">
+          <FilePlus2 />
+          <input type="file" aria-label="Import language pack" accept=".json" onChange={onImportPack} />
+        </label>
+      </div>
     </div>
     <div className="criteria" onKeyDown={e => {
       if (e.key === 'Enter' && e.target instanceof HTMLInputElement && !e.nativeEvent.isComposing) {

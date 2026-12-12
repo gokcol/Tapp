@@ -90,7 +90,34 @@ try {
   await page.getByRole('button', {name:'Search', exact:true}).click();
   await status.filter({hasText:'Finished'}).filter({hasText:'Indexed coverage only'}).waitFor({timeout:45000});
   const indexStatus = await status.innerText();
-  await writeFile(join(output, 'native-smoke.json'), JSON.stringify({packagedActivation:true,metadataSearch:true,naturalLanguageRules:true,unicodeFileNames:true,csvFormulaEscaping:true,favorites:true,recentFolders:true,resultFilter:true,compactRows:true,openFolder:true,indexStatus},null,2));
+
+  // Keep the existing search checks and Store screenshots in the default layout.
+  const settings = page.getByRole('button', {name:'Appearance settings', exact:true});
+  const appearance = page.getByRole('dialog', {name:'Appearance', exact:true});
+  const appearanceButton = name => appearance.getByRole('button', {name, exact:true});
+  const selectedPreset = name => appearance.getByRole('button', {name, exact:true, pressed:true}).waitFor();
+  async function openAppearance() {
+    await settings.click();
+    await appearance.waitFor();
+  }
+  async function closeAppearance(action, toolbar, density) {
+    await appearanceButton(action).click();
+    await appearance.waitFor({state:'hidden'});
+    await page.locator(`html[data-toolbar="${toolbar}"][data-density="${density}"]`).waitFor({state:'attached'});
+  }
+  await openAppearance();
+  await appearanceButton('Minimal').click();
+  await selectedPreset('Minimal');
+  await closeAppearance('Apply', 'icons', 'compact');
+  // Reopening after Cancel must still show the last applied preset.
+  for (const [action, toolbar, density] of [['Cancel', 'icons', 'compact'], ['Apply', 'labels', 'comfortable']]) {
+    await openAppearance();
+    await selectedPreset('Minimal');
+    await appearanceButton('Restore defaults').click();
+    await selectedPreset('Classic');
+    await closeAppearance(action, toolbar, density);
+  }
+  await writeFile(join(output, 'native-smoke.json'), JSON.stringify({packagedActivation:true,metadataSearch:true,naturalLanguageRules:true,unicodeFileNames:true,csvFormulaEscaping:true,favorites:true,recentFolders:true,resultFilter:true,compactRows:true,openFolder:true,indexStatus,appearanceRoundTrip:true},null,2));
 } catch (error) {
   if (page) {
     await page.screenshot({path:join(output, 'failure.png')}).catch(()=>{});

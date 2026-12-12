@@ -1,8 +1,8 @@
-# Tapp Find 1.1.1
+# Tapp Find 1.2.0
 
 **File & Content Search**
 
-Formerly MyFind and Calico Sleuth. [Version 1.1.1](docs/release-1.1.1.md) speeds up filename searches and reduces memory use on large result sets. It includes the [1.1 features](docs/release-1.1.0.md) such as reusable filters, flexible date rules and whole-disk shortcuts. This version searches filenames and metadata. Document content search is planned.
+Formerly MyFind and Calico Sleuth. [Version 1.2.0](docs/release-1.2.0.md) adds three appearance presets and a live preview. It retains the [performance improvements](docs/release-1.1.1.md), reusable filters, flexible date rules and whole-disk shortcuts. This version searches filenames and metadata. Document content search is planned.
 
 A local desktop file finder for macOS, Windows, and Linux. Built with Rust, Tauri 2, React, and TypeScript.
 
@@ -63,12 +63,19 @@ Results appear as the search runs. Select a file for details or double-click to 
 | Shortcut | Action |
 | --- | --- |
 | Cmd/Ctrl+F | Select the search text |
+| Cmd/Ctrl+, | Open Appearance |
 | Down Arrow in either search field | Select the first visible result |
 | Enter on a result | Open the file or folder |
 | Cmd/Ctrl+Enter on a result | Reveal in the file manager |
 | Cmd/Ctrl+C on a result | Copy its path |
 | Shift+F10 | Show file actions |
 | Escape | Dismiss a menu, clear the focused result filter or stop a running search |
+
+## Appearance
+
+Click the gear in the top right to preview **Classic** (the original indigo workspace), **Minimal** (compact rows and an icons-only toolbar) or **Comfortable** (larger text and the Calico accent). Each preset keeps your System, Light or Dark theme.
+
+Choose an accent, button style and shape, toolbar labels, text size, result spacing and row dividers. **Apply** saves the settings on this computer. **Cancel** or **Escape** discards the preview. To return to Classic and the system theme, choose **Restore defaults** and **Apply**. The **Compact rows** button above the results changes the same spacing preference.
 
 ## Natural language
 

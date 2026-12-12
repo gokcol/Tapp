@@ -65,8 +65,8 @@ export function EmptyResults({ phase, filtered, dirty, hasRules, error, onClearF
   </div>;
 }
 
-export function SearchDialog({ title, onClose, children }: {
-  title: string; onClose: () => void; children: React.ReactNode;
+export function SearchDialog({ title, onClose, children, className }: {
+  title: string; onClose: () => void; children: React.ReactNode; className?: string;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -75,7 +75,7 @@ export function SearchDialog({ title, onClose, children }: {
     el.querySelector('input')?.select();
     return () => el.close();
   }, []);
-  return <dialog ref={dialog} onCancel={onClose} aria-labelledby="dialog-title">
+  return <dialog ref={dialog} className={className} onCancel={onClose} aria-labelledby="dialog-title">
     <div className="dialog-title"><h2 id="dialog-title">{title}</h2>
       <button type="button" onClick={onClose} aria-label="Close"><X /></button>
     </div>
