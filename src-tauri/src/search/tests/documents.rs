@@ -237,3 +237,116 @@ fn no_link_following_and_result_limit_is_applied_after_text_checks() {
         assert_eq!(done["cancelled"], true)
     });
 }
+
+#[test]
+#[ignore = "creates temporary document sets for a release-mode benchmark"]
+fn benchmark_documents() {
+    fn measure(root: &Path, scenario: &str, expected: usize) {
+        let q = request(root, "annual budget");
+        let mut elapsed = Vec::new();
+        let mut first = Vec::new();
+        for _ in 0..5 {
+            let start = Instant::now();
+            let matcher = validate(&q).unwrap();
+            let mut hits = 0;
+            super::super::run(
+                q.clone(),
+                matcher,
+                Arc::new(AtomicBool::new(false)),
+                |event| match event {
+                    SearchEvent::Batch { rows, .. } => {
+                        if !rows.is_empty() && hits == 0 {
+                            first.push(start.elapsed());
+                        }
+                        hits += rows.len();
+                    }
+                    SearchEvent::Done {
+                        count,
+                        skipped,
+                        warnings,
+                        ..
+                    } => {
+                        assert_eq!(count, expected);
+                        assert_eq!(skipped, 0);
+                        assert!(warnings.is_empty(), "{warnings:?}");
+                    }
+                },
+            );
+            elapsed.push(start.elapsed());
+            assert_eq!(hits, expected);
+        }
+        elapsed.sort_unstable();
+        first.sort_unstable();
+        println!(
+            "{scenario}: first {:?}, total {:?} (median of 5, {expected} results)",
+            first[2], elapsed[2]
+        );
+    }
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let short = root.join("short");
+    let long = root.join("long");
+    let plain = root.join("plain");
+    for path in [&short, &long, &plain] {
+        fs::create_dir(path).unwrap();
+    }
+    let needle = "The annual budget is on file.";
+    let mut pages = vec!["Summary of the financial year."; 800];
+    pages[799] = needle;
+    pdf(&long.join("large.pdf"), &pages);
+    pdf(&short.join("original.pdf"), &[needle; 8]);
+    let sample = fs::read(short.join("original.pdf")).unwrap();
+    for i in 1..300 {
+        fs::write(short.join(format!("{i}.pdf")), &sample).unwrap();
+    }
+    let text = "İstanbul – bilanço, sonuç ve maliyet. Résumé of the business year.\n".repeat(512);
+    for i in 0..800 {
+        let file = plain.join(format!("{i}.txt"));
+        if i % 8 == 0 {
+            fs::write(file, format!("{text}{needle}")).unwrap();
+        } else {
+            fs::write(file, &text).unwrap();
+        }
+    }
+    measure(&short, "300 PDFs (8 pages each)", 300);
+    measure(&long, "1 PDF (800 pages)", 1);
+    measure(&plain, "800 multilingual text files", 100);
+}
+
+#[test]
+fn parallel_reads_preserve_order_limit_and_first_result_delivery() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    for i in 0..37 {
+        let ext = if i % 5 == 0 { "jpg" } else { "txt" };
+        let name = if i % 5 == 0 { "needle" } else { "other" };
+        fs::write(root.join(format!("{name}-{i}.{ext}")), "İZİN iİ needle").unwrap();
+    }
+    let mut q = request(root, "needle");
+    q.rules[0].field = "name_or_content".into();
+    q.result_limit = 23;
+    let mut expected = query(root.to_string_lossy().into());
+    expected.rules = vec![rule("kind", "equals", "file")];
+    expected.result_limit = 23;
+    let names = |rows: Vec<serde_json::Value>| {
+        rows.into_iter()
+            .map(|row| row["name"].clone())
+            .collect::<Vec<_>>()
+    };
+    let expected = names(collect(expected).0);
+    let mut rows = vec![];
+    run(q, Arc::new(AtomicBool::new(false)), |event| {
+        if let Some(batch) = event["rows"].as_array() {
+            if rows.is_empty() && !batch.is_empty() {
+                assert_eq!(batch.len(), 1);
+            }
+            for row in batch {
+                if row["extension"] == "txt" {
+                    assert_eq!(row["previews"][0]["hit"], "needle");
+                }
+                rows.push(row.clone());
+            }
+        }
+    });
+    assert_eq!(names(rows), expected);
+}

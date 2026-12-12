@@ -115,6 +115,8 @@ npm run tauri build
 
 GitHub Actions builds Windows NSIS installers and Linux AppImages/deb packages. Mac release builds are Developer ID signed and notarized locally without exporting signing credentials.
 
+Run `cargo test --release --manifest-path src-tauri/Cargo.toml benchmark_documents -- --ignored --nocapture` to measure first-result and total scan times. The benchmark creates temporary synthetic PDFs and multilingual text files, checks result counts and reports median timings across five runs. It excludes setup and UI rendering.
+
 ## Current boundaries
 
 Creation and access times depend on the filesystem. Hidden-item filtering checks dot-prefixed names and the native hidden flag on macOS and Windows. The app does not yet support OCR, nested Boolean groups, Finder tags or comments, Windows ACL filters, native drag-out, or a persistent Tapp Find index. File deletion, renaming, Open With and Quick Look are outside this version. Windows standalone binaries are unsigned. Linux packages are built in CI.

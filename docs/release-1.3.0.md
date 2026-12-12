@@ -11,6 +11,7 @@ Find a document by a phrase you remember. Open the **Name** menu in the search b
 - **Matches** shows up to five excerpts per file with a page, paragraph or line number. Move between excerpts, copy a passage or switch to **Details**. Compact rows show excerpts in the inspector.
 - Add **Text content** rules for phrases, fragments, whole words, alternatives, exclusions and regular expressions. Combine them with dates, filenames and other filters. Save the combination for later.
 - Document searches use a local **Thorough** scan. No cloud service or persistent content index is required. CSV exports exclude the excerpts.
+- The scanner shows the first hit immediately, checks up to four small documents in parallel and processes larger files individually to reduce peak memory. It builds each PDF's page list once.
 
 ## Coverage and limits
 

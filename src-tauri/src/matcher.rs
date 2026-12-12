@@ -3,7 +3,9 @@ use crate::search::FileEntry;
 use crate::search::{kind, millis, Query, Rule};
 use regex::{Regex, RegexBuilder};
 use std::{borrow::Cow, fs::Metadata, path::Path};
-use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
+use unicode_normalization::{
+    char::is_combining_mark, is_nfc_quick, IsNormalized, UnicodeNormalization,
+};
 pub mod content;
 
 #[derive(Debug)]
@@ -58,6 +60,9 @@ impl Matcher {
     /// A mixed OR can always be rescued by a metadata rule. In that case
     /// defer the entire test until metadata is available.
     pub fn could_match_path(&self, path: &Path) -> bool {
+        if self.requires_document() && !content::supported(path) {
+            return false;
+        }
         self.path_rules.is_empty()
             || (self.any && (!self.metadata_rules.is_empty() || self.has_content()))
             || self.test(&self.path_rules, &Candidate::Path(path))
@@ -65,6 +70,18 @@ impl Matcher {
 
     pub fn has_content(&self) -> bool {
         !self.content_rules.is_empty()
+    }
+
+    // A positive name/metadata alternative can match an unsupported file.
+    fn requires_document(&self) -> bool {
+        self.has_content()
+            && if self.any {
+                self.path_rules.is_empty()
+                    && self.metadata_rules.is_empty()
+                    && self.content_rules.iter().all(|r| !r.allow_name)
+            } else {
+                self.content_rules.iter().any(|r| !r.allow_name)
+            }
     }
 
     /// Only for the same path that just passed could_match_path.
@@ -198,15 +215,19 @@ impl Fold {
         }
         // Compose first so an I followed by a combining dot is treated as İ
         // before Turkish casing or stripping accents.
-        let mut s = text.nfc().collect::<String>();
+        let mut s = if is_nfc_quick(text.chars()) == IsNormalized::Yes {
+            Cow::Borrowed(text)
+        } else {
+            Cow::Owned(text.nfc().collect::<String>())
+        };
         if lower {
-            if self.turkish {
-                s = s.replace('I', "ı").replace('İ', "i");
+            if self.turkish && s.contains(['I', 'İ']) {
+                s = Cow::Owned(s.replace('I', "ı").replace('İ', "i"));
             }
-            s = s.to_lowercase();
+            s = Cow::Owned(s.to_lowercase());
         }
         if !self.diacritics_sensitive {
-            s = s.nfd().filter(|c| !is_combining_mark(*c)).nfc().collect();
+            s = Cow::Owned(s.nfd().filter(|c| !is_combining_mark(*c)).nfc().collect());
         }
         apply(&s)
     }

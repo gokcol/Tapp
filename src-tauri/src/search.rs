@@ -103,7 +103,7 @@ pub(crate) fn kind(m: &Metadata) -> &'static str {
     }
 }
 
-fn entry(p: &Path, m: &Metadata) -> FileEntry {
+pub(crate) fn entry(p: &Path, m: &Metadata) -> FileEntry {
     let name = p
         .file_name()
         .unwrap_or(p.as_os_str())
@@ -374,14 +374,7 @@ fn finish_folders(
         if let Some(parent) = stack.last_mut() {
             parent.bytes = parent.bytes.saturating_add(folder.bytes);
         }
-        let row = documents
-            .check(&folder.path, &folder.meta, Some(folder.bytes), false)
-            .map(|_| {
-                let mut row = entry(&folder.path, &folder.meta);
-                row.size = folder.bytes;
-                row
-            });
-        if !visit(row, "filesystem") {
+        if !documents.visit(&folder.path, &folder.meta, Some(folder.bytes), false, visit) {
             return false;
         }
     }
@@ -483,18 +476,13 @@ fn scan(
                 parent.bytes = parent.bytes.saturating_add(meta.len());
             }
         }
-        let row = documents
-            .check(path, &meta, None, prefilter)
-            .map(|evidence| {
-                let mut row = entry(path, &meta);
-                row.matches = evidence;
-                row
-            });
-        if !visit(row, "filesystem") {
+        if !documents.visit(path, &meta, None, prefilter, visit) {
             return false;
         }
     }
-    !cancel.load(Ordering::Relaxed) && finish_folders(&mut stack, 0, documents, visit)
+    !cancel.load(Ordering::Relaxed)
+        && documents.flush(visit)
+        && finish_folders(&mut stack, 0, documents, visit)
 }
 
 // Tauri serializes events synchronously. Borrow the worker's batch until
@@ -548,7 +536,11 @@ pub fn run(
     let mut tick = start;
     let mut warnings = Vec::new();
     {
-        let mut threshold = FIRST_BATCH;
+        let mut threshold = if matcher.has_content() {
+            1
+        } else {
+            FIRST_BATCH
+        };
         let mut visit = |file: Option<FileEntry>, source: &'static str| {
             scanned += 1;
             if let Some(file) = file {
@@ -596,7 +588,7 @@ pub fn run(
             }
         }
         if q.mode != "fast" && more {
-            let mut documents = DocumentScan::new(&matcher, &cancel, overlaps);
+            let mut documents = DocumentScan::new(&matcher, &cancel, overlaps, q.result_limit);
             for root in &q.roots {
                 if !scan(
                     Path::new(root),

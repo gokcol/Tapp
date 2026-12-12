@@ -1,7 +1,9 @@
 //! Read a supported document at most once per search, after cheaper checks.
 //! Only short original-text excerpts cross the webview boundary.
 use super::{Candidate, Fold, Matcher};
-use crate::search::Rule;
+mod pdf;
+use crate::search::{entry, FileEntry, Rule};
+use rayon::prelude::*;
 use regex::{Regex, RegexBuilder};
 use serde::Serialize;
 use std::{
@@ -17,6 +19,16 @@ use unicode_segmentation::UnicodeSegmentation;
 const MAX_FILE: usize = 32 * 1024 * 1024;
 const MAX_TEXT: usize = 16 * 1024 * 1024;
 const MAX_PREVIEWS: usize = 5;
+
+pub(super) fn supported(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            ["txt", "md", "markdown", "csv", "tsv", "docx", "pdf"]
+                .iter()
+                .any(|kind| ext.eq_ignore_ascii_case(kind))
+        })
+}
 
 #[derive(Clone, Serialize, Debug)]
 pub struct Preview {
@@ -34,7 +46,7 @@ pub struct Matches {
 
 #[derive(Debug)]
 pub(super) struct ContentRule {
-    allow_name: bool,
+    pub(super) allow_name: bool,
     negative: bool,
     regex: bool,
     require_all: bool,
@@ -114,7 +126,39 @@ impl ContentRule {
     }
 }
 
+struct ReadTask<'a> {
+    path: PathBuf,
+    meta: Metadata,
+    ext: String,
+    rules: Vec<&'a ContentRule>,
+}
+
+impl ReadTask<'_> {
+    fn read(
+        &self,
+        matcher: &Matcher,
+        cancel: &AtomicBool,
+    ) -> Result<Option<FileEntry>, &'static str> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled");
+        }
+        // Never turn a failed document read into a successful exclusion.
+        let doc =
+            std::panic::catch_unwind(|| Document::read(&self.path, &self.meta, &self.ext, cancel))
+                .unwrap_or(Err("unreadable"))?;
+        Ok(doc.evaluate(&self.rules, matcher, cancel).map(|evidence| {
+            let mut row = entry(&self.path, &self.meta);
+            row.matches = evidence;
+            row
+        }))
+    }
+}
+
 pub struct DocumentScan<'a> {
+    pool: Option<rayon::ThreadPool>,
+    batch: Vec<ReadTask<'a>>,
+    first_read: bool,
+    capacity: usize,
     pub matcher: &'a Matcher,
     cancel: &'a AtomicBool,
     processed: Option<HashSet<PathBuf>>,
@@ -122,10 +166,34 @@ pub struct DocumentScan<'a> {
 }
 
 impl<'a> DocumentScan<'a> {
-    pub fn new(matcher: &'a Matcher, cancel: &'a AtomicBool, overlaps: bool) -> Self {
+    pub fn new(matcher: &'a Matcher, cancel: &'a AtomicBool, overlaps: bool, limit: usize) -> Self {
+        let workers = if matcher.has_content() {
+            std::thread::available_parallelism()
+                .map_or(2, usize::from)
+                .min(4)
+                .min(limit)
+        } else {
+            1
+        };
+        let pool = if workers > 1 {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .ok()
+        } else {
+            None
+        };
         Self {
             matcher,
             cancel,
+            capacity: if pool.is_some() {
+                (workers * 2).min(limit)
+            } else {
+                1
+            },
+            pool,
+            batch: Vec::new(),
+            first_read: true,
             processed: overlaps.then(HashSet::new),
             skipped: BTreeMap::new(),
         }
@@ -138,15 +206,14 @@ impl<'a> DocumentScan<'a> {
             .collect()
     }
 
-    // None rejects the candidate. Some(None) is a hit without a positive
-    // text span, e.g. a file matched by name, date or an exclusion alone.
-    pub fn check(
+    // Reject, accept without reading, or defer to one bounded document read.
+    fn classify(
         &mut self,
         path: &Path,
         meta: &Metadata,
         size: Option<u64>,
         prefiltered: bool,
-    ) -> Option<Option<Box<Matches>>> {
+    ) -> Option<Option<ReadTask<'a>>> {
         let m = self.matcher;
         if m.has_content() && m.any {
             let item = Candidate::WithMetadata(path, meta, size);
@@ -185,16 +252,10 @@ impl<'a> DocumentScan<'a> {
         if pending.is_empty() {
             return Some(None);
         }
-        if !meta.is_file() {
+        if !meta.is_file() || !supported(path) {
             return None;
         }
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-        if !matches!(
-            ext.as_str(),
-            "txt" | "md" | "markdown" | "csv" | "tsv" | "docx" | "pdf"
-        ) {
-            return None;
-        }
         if self
             .processed
             .as_mut()
@@ -202,24 +263,94 @@ impl<'a> DocumentScan<'a> {
         {
             return None;
         }
-        // A failed parser must never count as a successful negative rule.
-        let doc = std::panic::catch_unwind(|| Document::read(path, meta, &ext, self.cancel))
-            .unwrap_or(Err("unreadable"));
-        match doc {
-            Ok(doc) => doc.evaluate(&pending, m, self.cancel),
-            Err("cancelled") => None,
-            Err(reason) => {
-                let label = match reason {
-                    "too large" => "over document limits",
-                    "no text" => "without readable text",
-                    "encrypted" => "encrypted documents",
-                    "offline" => "offline documents",
-                    _ => "unreadable documents",
-                };
-                *self.skipped.entry(label).or_default() += 1;
-                None
+        Some(Some(ReadTask {
+            path: path.to_owned(),
+            meta: meta.clone(),
+            ext,
+            rules: pending,
+        }))
+    }
+
+    pub fn visit(
+        &mut self,
+        path: &Path,
+        meta: &Metadata,
+        size: Option<u64>,
+        prefiltered: bool,
+        emit: &mut impl FnMut(Option<FileEntry>, &'static str) -> bool,
+    ) -> bool {
+        match self.classify(path, meta, size, prefiltered) {
+            None => emit(None, "filesystem"),
+            Some(None) => {
+                // Preserve the discovery order even when name hits and
+                // document hits are interleaved in a combined query.
+                if !self.batch.is_empty() && !self.flush(emit) {
+                    return false;
+                }
+                let mut row = entry(path, meta);
+                if let Some(bytes) = size {
+                    row.size = bytes;
+                }
+                emit(Some(row), "filesystem")
+            }
+            Some(Some(task)) => {
+                // Keep large reads serial. Queue paths, never file buffers.
+                let large = meta.len() > 1024 * 1024;
+                if large && !self.flush(emit) {
+                    return false;
+                }
+                self.batch.push(task);
+                // A single early hit should not wait for the rest of the walk
+                // to turn up more files in a supported format.
+                if self.first_read || large || self.batch.len() >= self.capacity {
+                    self.first_read = false;
+                    self.flush(emit)
+                } else {
+                    true
+                }
             }
         }
+    }
+
+    pub fn flush(
+        &mut self,
+        emit: &mut impl FnMut(Option<FileEntry>, &'static str) -> bool,
+    ) -> bool {
+        if self.batch.is_empty() {
+            return true;
+        }
+        let read = |task: &ReadTask| task.read(self.matcher, self.cancel);
+        let results: Vec<_> = match &self.pool {
+            Some(pool) if self.batch.len() > 1 => {
+                pool.install(|| self.batch.par_iter().map(read).collect())
+            }
+            _ => self.batch.iter().map(read).collect(),
+        };
+        self.batch.clear();
+        for result in results {
+            if self.cancel.load(Ordering::Relaxed) {
+                return false;
+            }
+            let row = match result {
+                Ok(row) => row,
+                Err("cancelled") => return false,
+                Err(reason) => {
+                    let label = match reason {
+                        "too large" => "over document limits",
+                        "no text" => "without readable text",
+                        "encrypted" => "encrypted documents",
+                        "offline" => "offline documents",
+                        _ => "unreadable documents",
+                    };
+                    *self.skipped.entry(label).or_default() += 1;
+                    None
+                }
+            };
+            if !emit(row, "document scan") {
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -293,50 +424,13 @@ impl Document {
             data.extend_from_slice(&buffer[..n]);
         }
         if ext == "pdf" {
-            return Self::pdf(&data, cancel);
+            return pdf::extract(&data, cancel);
         }
         let text = crate::document::extract(&data, ext, cancel)?;
         Ok(Self {
             text,
             page_starts: vec![],
             docx: ext == "docx",
-        })
-    }
-
-    fn pdf(data: &[u8], cancel: &AtomicBool) -> Result<Self, &'static str> {
-        let options = lopdf::LoadOptions::with_max_decompressed_size(MAX_TEXT);
-        let doc =
-            lopdf::Document::load_mem_with_options(data, options).map_err(|_| "unreadable")?;
-        if doc.is_encrypted() {
-            return Err("encrypted");
-        }
-        let pages = doc.page_iter().take(2001).count();
-        if pages > 2000 {
-            return Err("too large");
-        }
-        let mut text = String::new();
-        let mut page_starts = Vec::with_capacity(pages);
-        for page in 1..=pages {
-            if cancel.load(Ordering::Relaxed) {
-                return Err("cancelled");
-            }
-            let body = doc
-                .extract_text_with_limit(&[page as u32], MAX_TEXT)
-                .map_err(|_| "unreadable")?;
-            if text.len() + body.len() + 1 > MAX_TEXT {
-                return Err("too large");
-            }
-            page_starts.push(text.len());
-            text.push_str(&body);
-            text.push('\n');
-        }
-        if text.trim().is_empty() {
-            return Err("no text");
-        }
-        Ok(Self {
-            text,
-            page_starts,
-            docx: false,
         })
     }
 
@@ -461,27 +555,49 @@ fn map_to_original(text: &str, ranges: &mut [Range<usize>], fold: &Fold, regex: 
     targets.sort_unstable();
     let mut targets = targets.into_iter().peekable();
     let mut offset = 0;
-    for (at, grapheme) in text.grapheme_indices(true) {
-        let next = offset
-            + if grapheme.is_ascii() && !(fold.turkish && grapheme == "I") {
-                grapheme.len()
-            } else {
-                fold.with_text(grapheme, regex, str::len)
-            };
+    let mut advance = |at: usize, len: usize, folded_len: usize| {
+        let next = offset + folded_len;
         while let Some(&(position, end, index)) = targets.peek() {
             if position > next || (position == next && !end) {
                 break;
             }
             if end {
-                ranges[index].end = at + grapheme.len();
+                ranges[index].end = at + len;
             } else {
                 ranges[index].start = at;
             }
             targets.next();
         }
-        if targets.peek().is_none() {
-            break;
-        }
         offset = next;
+        targets.peek().is_none()
+    };
+    // In normalized text without accent removal only casing can affect
+    // offsets. Count bytes without allocating and folding every grapheme.
+    if fold.diacritics_sensitive && super::is_nfc_quick(text.chars()) == super::IsNormalized::Yes {
+        if regex || fold.case_sensitive {
+            return;
+        }
+        for (at, c) in text.char_indices() {
+            let len = match c {
+                'I' if fold.turkish => 'ı'.len_utf8(),
+                'İ' if fold.turkish => 1,
+                _ if c.is_ascii() => 1,
+                _ => c.to_lowercase().map(char::len_utf8).sum(),
+            };
+            if advance(at, c.len_utf8(), len) {
+                break;
+            }
+        }
+    } else {
+        for (at, grapheme) in text.grapheme_indices(true) {
+            let len = if grapheme.is_ascii() && !(fold.turkish && grapheme == "I") {
+                grapheme.len()
+            } else {
+                fold.with_text(grapheme, regex, str::len)
+            };
+            if advance(at, grapheme.len(), len) {
+                break;
+            }
+        }
     }
 }
