@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { IMAGE_EXTENSIONS } from '../parser.mjs';
 import { resolveRule } from '../filterRules';
 import {
-  Check, CalendarDays, FileText, FileSpreadsheet, FileType, NotebookText, FolderOpen, HardDrive, Image, LoaderCircle,
+  Check, CalendarDays, FileCode2, Presentation, Sheet, BookOpen, FileText, FileSpreadsheet, FileType, NotebookText, FolderOpen, HardDrive, Image, LoaderCircle,
   RotateCcw, Search, SearchX, SlidersHorizontal, X,
 } from 'lucide-react';
 
@@ -27,8 +27,16 @@ export const presets = [
     rule: () => ({ field: 'extension', op: 'equals_any', value: 'txt, md, markdown' }) },
   { id: 'csv', name: 'Delimited text', hint: 'CSV and TSV files', icon: FileSpreadsheet,
     rule: () => ({ field: 'extension', op: 'equals_any', value: 'csv, tsv' }) },
+  { id: 'sheets', name: 'Spreadsheets', hint: 'XLSX, XLS, XLSM and ODS', icon: Sheet,
+    rule: () => ({ field: 'extension', op: 'equals_any', value: 'xlsx, xls, xlsm, ods' }) },
+  { id: 'slides', name: 'Presentations', hint: 'PPTX, PPSX and ODP', icon: Presentation,
+    rule: () => ({ field: 'extension', op: 'equals_any', value: 'pptx, ppsx, odp' }) },
+  { id: 'odt', name: 'OpenDocument text', hint: 'ODT paragraphs and tables', icon: BookOpen,
+    rule: () => ({ field: 'extension', op: 'equals', value: 'odt' }) },
+  { id: 'markup', name: 'Web & XML', hint: 'HTML, HTM and XML', icon: FileCode2,
+    rule: () => ({ field: 'extension', op: 'equals_any', value: 'html, htm, xml' }) },
 ];
-const documentPresets = presets.filter(p => ['pdf', 'docx', 'text', 'csv'].includes(p.id));
+const documentPresets = presets.filter(p => ['pdf', 'docx', 'text', 'csv', 'sheets', 'slides', 'odt', 'markup'].includes(p.id));
 const defaultPresets = presets.slice(0, 4);
 
 export function EmptyResults({ phase, filtered, dirty, hasRules, error, documents, onClearFilter, onEdit, onPreset, isApplied, onStart, onChoose, canRun }: {
@@ -64,7 +72,7 @@ export function EmptyResults({ phase, filtered, dirty, hasRules, error, document
       <p>{documents ? 'Enter a phrase above. Optionally narrow the search to one format.' :
         hasRules ? 'Add a filter or press Enter to search.' : 'Choose a starting point or type a filename above.'}</p>
     </div>
-    <div className="presets">
+    <div className={documents ? 'presets formats' : 'presets'}>
       {(documents ? documentPresets : defaultPresets).map(({ id, name, hint, icon: Icon }) => {
         const active = isApplied(id);
         return <button key={id} aria-pressed={active} onClick={() => onPreset(id)} className={'preset ' + id}>

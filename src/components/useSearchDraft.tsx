@@ -82,7 +82,7 @@ export function useSearchDraft(
     [text, scope, language, custom, manual, referenceTime]);
   const contentSearch = isContentField(scope) || rules.some(rule => isContentField(rule.field));
   const query = {
-    roots, rules: searchRules(rules, referenceTime), mode: folderSizes || contentSearch ? 'thorough' : mode, language,
+    roots, rules: searchRules(rules, referenceTime), mode: folderSizes ? 'thorough' : contentSearch && mode === 'fast' ? 'hybrid' : mode, language,
     any, hidden, packages, case_sensitive: sensitive, max_depth: depth,
     diacritics_sensitive: diacritics, include_trash: trash, calculate_folder_sizes: folderSizes, result_limit: limit,
   };

@@ -11,6 +11,7 @@ pub mod content;
 #[derive(Debug)]
 pub struct Matcher {
     any: bool,
+    ocr: String,
     fold: Fold,
     path_rules: Vec<Condition>,
     metadata_rules: Vec<Condition>,
@@ -26,6 +27,7 @@ impl Matcher {
         };
         let mut matcher = Self {
             any: q.any,
+            ocr: q.ocr_language.clone(),
             fold,
             path_rules: Vec::new(),
             metadata_rules: Vec::new(),
@@ -60,7 +62,7 @@ impl Matcher {
     /// A mixed OR can always be rescued by a metadata rule. In that case
     /// defer the entire test until metadata is available.
     pub fn could_match_path(&self, path: &Path) -> bool {
-        if self.requires_document() && !content::supported(path) {
+        if self.requires_document() && !content::supported(path, !self.ocr.is_empty()) {
             return false;
         }
         self.path_rules.is_empty()
@@ -496,9 +498,8 @@ fn category(extension: &str) -> &'static str {
         | "m2ts" => "video",
         "mp3" | "wav" | "flac" | "m4a" | "aac" | "ogg" | "opus" | "aiff" | "wma" | "mid"
         | "midi" => "audio",
-        "pdf" | "doc" | "docx" | "docm" | "rtf" | "odt" | "pages" | "txt" | "md" | "epub" => {
-            "document"
-        }
+        "pdf" | "doc" | "docx" | "docm" | "rtf" | "odt" | "pages" | "txt" | "md" | "markdown"
+        | "epub" => "document",
         "xls" | "xlsx" | "xlsm" | "xlsb" | "csv" | "tsv" | "ods" | "numbers" => "spreadsheet",
         "ppt" | "pptx" | "pptm" | "pps" | "ppsx" | "odp" | "key" => "presentation",
         "zip" | "rar" | "7z" | "tar" | "tgz" | "gz" | "bz2" | "xz" | "zst" | "dmg" | "iso" => {
@@ -506,7 +507,7 @@ fn category(extension: &str) -> &'static str {
         }
         "js" | "mjs" | "cjs" | "ts" | "jsx" | "tsx" | "py" | "rb" | "java" | "c" | "cpp" | "h"
         | "hpp" | "cs" | "rs" | "go" | "swift" | "kt" | "php" | "sh" | "ps1" | "sql" | "html"
-        | "css" | "json" | "xml" | "yml" | "yaml" => "code",
+        | "htm" | "css" | "json" | "xml" | "yml" | "yaml" => "code",
         _ => "other",
     })
 }
@@ -518,6 +519,9 @@ mod tests {
     fn query(field: &str, op: &str, value: &str) -> Query {
         Query {
             roots: vec![],
+            local_index: false,
+            index_file: None,
+            ocr_language: String::new(),
             rules: vec![Rule {
                 field: field.into(),
                 op: op.into(),

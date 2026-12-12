@@ -1,7 +1,7 @@
 import React from 'react';
 import {
   Copy, ExternalLink, File, FileArchive, FileAudio2, FileCode2, FileImage, FileSpreadsheet,
-  FileText, FileVideo2, Folder, FolderOpen, Link2, ListMinus, Search, Star,
+  Presentation, FileText, FileVideo2, Folder, FolderOpen, Link2, ListMinus, Search, Star,
 } from 'lucide-react';
 
 export type MatchPreview = { before: string; hit: string; after: string; location: string };
@@ -36,8 +36,9 @@ function iconFor(file: FileRow) {
   const ext = file.extension.toLowerCase();
   if (ext === 'pdf') return [FileText, 'pdf'] as const;
   if (/^(png|jpe?g|webp|heic|tiff?|gif|svg|bmp|avif|raw)$/.test(ext)) return [FileImage, 'picture'] as const;
-  if (/^(csv|tsv|xlsx?|ods|numbers)$/.test(ext)) return [FileSpreadsheet, 'sheet'] as const;
-  if (/^(txt|rtf|md|docx?|odt|pages)$/.test(ext)) return [FileText, 'text'] as const;
+  if (/^(csv|tsv|xlsx?|xlsm|ods|numbers)$/.test(ext)) return [FileSpreadsheet, 'sheet'] as const;
+  if (/^(pptx?|ppsx|odp)$/.test(ext)) return [Presentation, 'text'] as const;
+  if (/^(txt|rtf|md|markdown|docx?|odt|pages)$/.test(ext)) return [FileText, 'text'] as const;
   if (/^(zip|rar|tar|gz|7z|bz2|xz)$/.test(ext)) return [FileArchive, 'archive'] as const;
   if (/^(mp3|wav|ogg|flac|m4a|aac)$/.test(ext)) return [FileAudio2, 'media'] as const;
   if (/^(mp4|mov|m4v|avi|webm|mkv)$/.test(ext)) return [FileVideo2, 'media'] as const;

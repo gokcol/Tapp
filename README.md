@@ -1,8 +1,8 @@
-# Tapp Find 1.3.0
+# Tapp Find 1.4.0
 
 **File & Content Search**
 
-[Version 1.3.0](docs/release-1.3.0.md) searches document text as well as filenames and metadata. It shows highlighted excerpts, including the page, paragraph or line. The [appearance presets](docs/release-1.2.0.md), custom filters and saved searches remain available. Formerly MyFind and Calico Sleuth.
+[Version 1.4.0](docs/release-1.4.0.md) searches document text as well as filenames and metadata. It adds Excel, PowerPoint, OpenDocument, HTML and XML, plus an optional local index and on-device OCR. The [appearance presets](docs/release-1.2.0.md), custom filters and saved searches remain available. Formerly MyFind and Calico Sleuth.
 
 A local desktop file finder for macOS, Windows, and Linux. Built with Rust, Tauri 2, React, and TypeScript.
 
@@ -40,13 +40,27 @@ Editing a rule inferred from the search text moves the criteria into explicit fi
 
 | Files | Searched text and location |
 | --- | --- |
-| PDF | Extractable text by page. Reading order, font encoding and line breaks can affect results. Image-only scans need OCR, which is outside this version. |
+| PDF | Extractable text by page. Reading order, font encoding and line breaks can affect results. Enable OCR for pages without extractable text. |
 | DOCX | Word body paragraphs and tables, including words split across formatted runs. Headers, footers, embedded objects and legacy DOC files are outside the search. |
 | TXT, MD, MARKDOWN, CSV, TSV | Source text by line, including Markdown syntax and delimiters. UTF-8 or UTF-16 with a byte order mark. |
+| XLSX, XLSM, XLS, ODS | Worksheet values by sheet name and cell address. Formula results depend on saved values. Number and date formatting may differ from the spreadsheet. Repeated ODS regions show the first coordinate. |
+| PPTX, PPSX, ODP | Text on slides, in presentation order. Embedded objects and speaker notes are outside the search. |
+| ODT | Paragraphs, headings and tables. |
+| HTML, HTM, XML | HTML text with scripts and styles skipped, or XML element text and CDATA. Markup is never executed. Locations refer to extracted text. |
+| PNG, JPEG, BMP, WebP | Optional OCR with the selected recognition language. |
 
-Content rules automatically use **Thorough**. Your previous mode returns when you switch back to Name and remove any remaining content rules. The app reads files locally on demand, skips recognized offline placeholders and keeps no persistent content index. In **Match all**, name and metadata rules narrow the set before any document is read. Unsupported, unreadable or encrypted documents cannot satisfy a content exclusion by themselves.
+**Hybrid** starts a direct scan and uses Spotlight or Windows Search to prioritize up to 128 candidates for suitable content queries. Every candidate still passes the same local checks. **Thorough** skips the OS index. Content rules temporarily switch **Fast** to **Hybrid**. Linux uses direct scanning for content. Folder totals still require **Thorough**. Under **Match all**, file attributes narrow the search before documents are read.
 
-Limits per document are 32 MiB of input and 16 MiB of extracted UTF-8 text. DOCX body XML and individual PDF decompression operations have a 16 MiB limit. PDF files are limited to 2,000 pages. The status bar summarizes skipped documents. Excerpts stay out of CSV exports and saved searches. Saving a search or filter retains your query or rules locally.
+#### Index & OCR
+
+In a content search, click **Index & OCR** beside the folder selector. Both options start off.
+
+- **Local index** remembers your selected folders. All current roots must be opted in. Searches populate and update a local SQLite FTS5 index as they read files. Each search still checks the filesystem and verifies read access, size, timestamps and OCR settings before reusing text. Changed files are refreshed on the next search that reads them. There is no background watcher. The status bar reports how many reads were reused. If storage is unavailable, the scan continues directly.
+- The index stores unencrypted document text, locations and paths. Older entries can remain after moving or deleting a file. **Clear entire index** removes the database and resets indexing for every folder. To force fresh extraction, turn off Local index. The database has a 512 MiB budget with standard 4 KiB pages. Extracted text over 4 MiB is searched without caching.
+- **Text recognition** lists installed Tesseract languages. Choose one for this session. Tesseract reads supported images and Poppler's `pdftoppm` renders PDF pages with no extracted text. Both programs run locally and are optional. On macOS and Linux the app checks `/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`. On Windows it checks `Tesseract-OCR`, `poppler/Library/bin` and `poppler/bin` under Program Files. OCR can misread text, especially with faint scans or an incorrect language. Scans inside pages that also contain native text may be missed.
+- OCR runs serially, with a maximum of 24 megapixels per image, 50 OCR pages per PDF and 25 seconds per tool invocation. If recognition stops partway through a PDF, available text can still produce positive matches. The app flags incomplete OCR and avoids caching the partial result.
+
+Limits per document are 32 MiB of input and 16 MiB of extracted UTF-8 text. DOCX body XML and individual PDF decompression operations have a 16 MiB limit. PDF files and presentations are limited to 2,000 pages or slides. Spreadsheets are limited to 1,024 sheets and 250,000 nonempty cells. Large or unusually sparse legacy workbooks may be skipped. The status bar summarizes skipped documents. Excerpts stay out of CSV exports and saved searches. Saving a search or filter retains your query or rules locally.
 
 ### Custom filters
 
@@ -64,9 +78,9 @@ Open **Rules → Search options** to include hidden items, package contents or t
 
 ### Search modes
 
-- **Hybrid**: native index candidates first, followed by a filesystem scan of selected locations.
-- **Fast**: native index only; results are not exhaustive.
-- **Thorough**: filesystem scan, available on all platforms.
+- **Hybrid** uses the native index and a folder scan. Content searches run both concurrently.
+- **Fast** uses the native index only for filename and metadata searches. It may miss unindexed files.
+- **Thorough** scans the filesystem on every platform.
 
 macOS queries Spotlight using `mdfind`; Windows queries Windows Search through the built-in PowerShell/OLE DB provider. Index queries have a 30-second timeout. Linux currently supports the scanner; Hybrid falls back with an explanatory message. Symlinks are returned but never followed. Searches respect OS access permissions. Enable Full Disk Access yourself in macOS settings if you want protected locations to be searchable.
 
@@ -115,11 +129,11 @@ npm run tauri build
 
 GitHub Actions builds Windows NSIS installers and Linux AppImages/deb packages. Mac release builds are Developer ID signed and notarized locally without exporting signing credentials.
 
-Run `cargo test --release --manifest-path src-tauri/Cargo.toml benchmark_documents -- --ignored --nocapture` to measure first-result and total scan times. The benchmark creates temporary synthetic PDFs and multilingual text files, checks result counts and reports median timings across five runs. It excludes setup and UI rendering.
+Run `cargo test --release --manifest-path src-tauri/Cargo.toml benchmark_documents -- --ignored --nocapture` to measure first-result and total scan times. The benchmark creates temporary synthetic PDFs and multilingual text files, checks result counts and reports median timings across five runs. It excludes setup and UI rendering. Substitute `benchmark_local_index` to compare direct search, first indexing and repeated searches. Run `python3 scripts/check-document-formats.py` for the optional desktop reader and OCR checks.
 
 ## Current boundaries
 
-Creation and access times depend on the filesystem. Hidden-item filtering checks dot-prefixed names and the native hidden flag on macOS and Windows. The app does not yet support OCR, nested Boolean groups, Finder tags or comments, Windows ACL filters, native drag-out, or a persistent Tapp Find index. File deletion, renaming, Open With and Quick Look are outside this version. Windows standalone binaries are unsigned. Linux packages are built in CI.
+Creation and access times depend on the filesystem. Hidden-item filtering checks dot-prefixed names and the native hidden flag on macOS and Windows. The app does not yet support nested Boolean groups, Finder tags or comments, Windows ACL filters or native drag-out. File deletion, renaming, Open With and Quick Look are outside this version. Windows standalone binaries are unsigned. Linux packages are built in CI.
 
 ## Contributing
 

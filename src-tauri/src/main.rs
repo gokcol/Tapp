@@ -48,12 +48,39 @@ fn cancel(jobs: tauri::State<Jobs>) {
     }
 }
 #[tauri::command]
+async fn document_tools() -> Result<matcher::content::ocr::Tools, String> {
+    tauri::async_runtime::spawn_blocking(matcher::content::ocr::tools)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn clear_document_index(app: tauri::AppHandle) -> Result<(), String> {
+    let path = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| e.to_string())?
+        .join(matcher::content::local::FILE);
+    tauri::async_runtime::spawn_blocking(move || matcher::content::local::clear(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn search(
     app: tauri::AppHandle,
     jobs: tauri::State<'_, Jobs>,
     query: search::Query,
     id: String,
 ) -> Result<(), String> {
+    let mut query = query;
+    if query.local_index {
+        query.index_file = app
+            .path()
+            .app_local_data_dir()
+            .ok()
+            .map(|d| d.join(matcher::content::local::FILE));
+    }
     let flag = Arc::new(AtomicBool::new(false));
     if let Some(old) = jobs.0.lock().unwrap().replace(flag.clone()) {
         old.store(true, Ordering::Relaxed);
@@ -119,6 +146,8 @@ fn main() {
             search,
             cancel,
             export_csv,
+            document_tools,
+            clear_document_index,
             open_item
         ])
         .on_window_event(|w, e| {

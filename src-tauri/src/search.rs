@@ -1,3 +1,4 @@
+mod priority;
 use crate::matcher::{
     content::{DocumentScan, Matches},
     Matcher,
@@ -23,6 +24,12 @@ pub struct Rule {
 }
 #[derive(Clone, Deserialize)]
 pub struct Query {
+    #[serde(default)]
+    pub local_index: bool,
+    #[serde(skip)]
+    pub index_file: Option<PathBuf>,
+    #[serde(default)]
+    pub ocr_language: String,
     pub roots: Vec<String>,
     pub rules: Vec<Rule>,
     pub mode: String,
@@ -86,9 +93,12 @@ pub fn validate(q: &Query) -> Result<Matcher, String> {
     if q.calculate_folder_sizes && q.mode != "thorough" {
         return Err("Folder totals require a thorough scan.".into());
     }
+    if !q.ocr_language.is_empty() && !crate::matcher::content::ocr::valid(&q.ocr_language) {
+        return Err("Invalid OCR language.".into());
+    }
     let matcher = Matcher::compile(q)?;
-    if matcher.has_content() && q.mode != "thorough" {
-        return Err("Content search requires a thorough scan.".into());
+    if matcher.has_content() && q.mode == "fast" {
+        return Err("Choose Hybrid or Thorough for content search.".into());
     }
     Ok(matcher)
 }
@@ -281,16 +291,22 @@ fn read_index(mut reader: impl BufRead, mut send: impl FnMut(Vec<u8>) -> bool) {
 // environment values; user input is never interpolated into shell source.
 fn index(
     root: &str,
+    term: Option<&str>,
     cancel: &AtomicBool,
     mut visit: impl FnMut(&Path) -> bool,
 ) -> Result<(), String> {
     let mut command;
     if cfg!(target_os = "macos") {
         command = Command::new("/usr/bin/mdfind");
-        command.args(["-0", "-onlyin", root, "kMDItemFSName == '*'"]);
+        let query = term.map_or_else(
+            || "kMDItemFSName == '*'".to_owned(),
+            |word| format!("kMDItemTextContent == '*{word}*'cd"),
+        );
+        command.args(["-0", "-onlyin", root, &query]);
     } else if cfg!(windows) {
         command = Command::new("powershell.exe");
-        command.args(["-NoProfile","-NonInteractive","-Command",r#"$ErrorActionPreference='Stop'; [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false); $c=New-Object System.Data.OleDb.OleDbConnection('Provider=Search.CollatorDSO;Extended Properties="Application=Windows"'); $c.Open(); $q=$c.CreateCommand(); $q.CommandText='SELECT System.ItemPathDisplay FROM SYSTEMINDEX'; $r=$q.ExecuteReader(); while($r.Read()){[Console]::Write($r.GetString(0)+[char]0)}; $c.Close()"#]);
+        command.env("TAPP_SEARCH_QUERY", priority::sql(root, term));
+        command.args(["-NoProfile","-NonInteractive","-Command",r#"$ErrorActionPreference='Stop'; [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false); $c=New-Object System.Data.OleDb.OleDbConnection('Provider=Search.CollatorDSO;Extended Properties="Application=Windows"'); $c.Open(); $q=$c.CreateCommand(); $q.CommandText=$env:TAPP_SEARCH_QUERY; $r=$q.ExecuteReader(); while($r.Read()){[Console]::Write($r.GetString(0)+[char]0)}; $c.Close()"#]);
     } else {
         return Err(
             "Native index integration is unavailable on this platform; use Thorough search.".into(),
@@ -323,8 +339,10 @@ fn index(
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(block) => {
                 for bytes in block.split(|&byte| byte == 0).filter(|p| !p.is_empty()) {
-                    let text = String::from_utf8_lossy(bytes);
-                    let path = Path::new(text.as_ref());
+                    let Ok(text) = std::str::from_utf8(bytes) else {
+                        continue;
+                    };
+                    let path = Path::new(text);
                     if stop() {
                         interrupted = true;
                         let _ = child.kill();
@@ -399,9 +417,25 @@ fn scan(
         .follow_root_links(false)
         .max_depth(q.max_depth)
         .into_iter();
+    let mut hints = priority::Hints::start(root, q);
+    let mut prioritized = HashSet::new();
     while let Some(item) = walk.next() {
         if cancel.load(Ordering::Relaxed) {
             return false;
+        }
+        if let Some(h) = hints.as_mut() {
+            match h.next(root, q, documents) {
+                Ok(Some((path, meta))) => {
+                    if !prioritized.contains(&path) {
+                        if !documents.visit(&path, &meta, None, true, visit) {
+                            return false;
+                        }
+                        prioritized.insert(path);
+                    }
+                }
+                Err(()) => hints = None,
+                Ok(None) => (),
+            }
         }
         let Ok(item) = item else {
             *skipped += 1;
@@ -476,6 +510,12 @@ fn scan(
                 parent.bytes = parent.bytes.saturating_add(meta.len());
             }
         }
+        if let Some(h) = hints.as_mut() {
+            h.remember(path);
+        }
+        if !prioritized.is_empty() && prioritized.remove(path) {
+            continue;
+        }
         if !documents.visit(path, &meta, None, prefilter, visit) {
             return false;
         }
@@ -502,6 +542,7 @@ pub enum SearchEvent<'a> {
         cancelled: bool,
         limited: bool,
         seconds: f64,
+        reused: usize,
         warnings: Vec<String>,
     },
 }
@@ -535,6 +576,7 @@ pub fn run(
     let start = Instant::now();
     let mut tick = start;
     let mut warnings = Vec::new();
+    let mut reused = 0;
     {
         let mut threshold = if matcher.has_content() {
             1
@@ -571,14 +613,14 @@ pub fn run(
             count < q.result_limit
         };
         let mut more = true;
-        if q.mode != "thorough" {
+        if q.mode != "thorough" && !matcher.has_content() {
             for root in &q.roots {
                 if !more || cancel.load(Ordering::Relaxed) {
                     break;
                 }
                 let path = Path::new(root);
                 let mut visible_dirs = HashMap::new();
-                if let Err(e) = index(root, &cancel, |p| {
+                if let Err(e) = index(root, None, &cancel, |p| {
                     let row = indexed_entry(p, path, &q, &matcher, &mut visible_dirs);
                     more = visit(row, "index");
                     more
@@ -588,7 +630,7 @@ pub fn run(
             }
         }
         if q.mode != "fast" && more {
-            let mut documents = DocumentScan::new(&matcher, &cancel, overlaps, q.result_limit);
+            let mut documents = DocumentScan::new(&matcher, &cancel, overlaps, &q);
             for root in &q.roots {
                 if !scan(
                     Path::new(root),
@@ -601,6 +643,7 @@ pub fn run(
                     break;
                 }
             }
+            reused = documents.finish(&mut warnings);
             warnings.extend(documents.warnings());
         }
     }
@@ -617,6 +660,7 @@ pub fn run(
         count,
         cancelled: cancel.load(Ordering::Relaxed),
         limited: count >= q.result_limit,
+        reused,
         seconds: start.elapsed().as_secs_f64(),
         warnings,
     });
@@ -628,6 +672,9 @@ mod tests {
     fn query(root: String) -> Query {
         Query {
             roots: vec![root],
+            local_index: false,
+            index_file: None,
+            ocr_language: String::new(),
             rules: vec![],
             mode: "thorough".into(),
             any: false,

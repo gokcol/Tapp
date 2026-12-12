@@ -410,3 +410,34 @@ dialog p { overflow-wrap: anywhere; color: var(--muted); font-size: calc(1rem - 
 @media (prefers-reduced-motion: reduce) {
   *, *::after, *::before { animation: none !important; transition: none !important; }
 }
+
+/* Document scope */
+.workspace-bar .document-options {
+  margin-left: auto;
+  padding: 7px;
+  flex: none;
+  white-space: nowrap;
+  font-size: calc(1rem - 0.5px);
+}
+.document-options + .save-search { margin-left: 0; }
+.document-options[data-active="true"] { background: var(--tint); color: var(--accent-text); }
+.formats .preset { padding-block: 12px; }
+:is(.sheets, .csv) .preset-icon { background: #2799691c; color: #21976a; }
+:is(.docx, .odt) .preset-icon { background: #397be21c; color: #5287e0; }
+.slides .preset-icon { background: #db77301c; color: #d57834; }
+.markup .preset-icon { background: #ad69cf1c; color: #a267d0; }
+.document-settings { width: min(460px, 94vw); }
+.document-settings section { padding-block: 15px; border-top: 1px solid var(--line); }
+.document-settings section label { display: flex; align-items: center; gap: 9px; }
+.document-settings label svg { color: var(--accent-text); }
+.document-settings input[type="checkbox"] {
+  width: 17px; height: 17px; padding: 0; margin: 0 0 0 auto; accent-color: var(--accent-text);
+}
+.document-settings select { margin-left: auto; max-width: 48%; }
+.document-settings p { display: block; margin: 9px 0; line-height: 1.45; max-height: none; }
+.index-folders { padding: 9px 12px; border-radius: 7px; overflow-wrap: anywhere; font-size: .92em;
+  color: var(--ink); background: var(--panel); max-height: 82px; overflow: auto; }
+.document-settings .clear-index { padding: 5px 0; font-size: .92em; color: var(--accent-text); }
+.document-settings .dialog-actions { margin-top: 0; }
+.details .preview-location { overflow-wrap: anywhere; }
+@media (max-width: 960px) { .document-options .toolbar-label { display: none; } }

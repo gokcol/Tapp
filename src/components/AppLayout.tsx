@@ -5,6 +5,7 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { Bookmark, Download, List, PanelRight, Plus, Search, ShieldCheck, X } from 'lucide-react';
 import appIcon from '../../src-tauri/icons/128x128.png';
+import { DocumentSettings } from './DocumentSettings';
 import { SearchBar } from './SearchBar';
 import { RuleEditor } from './RuleEditor';
 import { ResultsList } from './ResultsList';
@@ -38,8 +39,8 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   const [appearance, setAppearance] = useState(readAppearance);
   const [showDetails, setShowDetails] = useState(true);
   const [sidebar, setSidebar] = useState(() => localStorage.getItem('myfind-sidebar') !== 'false');
-  const [dialog, setDialog] = useState<'search' | FilterDialogState | { type: 'appearance'; value: Appearance } | null>(null);
-  const preview = dialog && dialog !== 'search' && dialog.type === 'appearance' ? dialog.value : null;
+  const [dialog, setDialog] = useState<'search' | 'documents' | FilterDialogState | { type: 'appearance'; value: Appearance } | null>(null);
+  const preview = dialog && dialog !== 'search' && dialog !== 'documents' && dialog.type === 'appearance' ? dialog.value : null;
   const display = preview ?? appearance;
   const compact = display.density === 'compact';
   React.useLayoutEffect(() => displayAppearance(display), [display]);
@@ -68,7 +69,18 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
     persist('myfind-compact', next.density === 'compact');
     setDialog(null);
   }
-  const { query, advanced, setAdvanced } = draft;
+  const { advanced, setAdvanced } = draft;
+  const [indexFolders, setIndexFolders] = useState<string[]>(() => readFolders('tapp-index-folders', Infinity));
+  const [ocrLanguage, setOcrLanguage] = useState('');
+  const indexed = roots.length > 0 && roots.every(p => indexFolders.includes(p));
+  const contentOptions = draft.contentSearch ? {
+    ...(indexed && { local_index: true }), ...(ocrLanguage && { ocr_language: ocrLanguage }),
+  } : {};
+  const query = { ...draft.query, ...contentOptions };
+  function changeIndex(folders: string[]) {
+    setIndexFolders(folders);
+    persist('tapp-index-folders', folders);
+  }
   const fingerprint = JSON.stringify(query);
   const dirty = !!lastQuery && lastQuery !== fingerprint;
 
@@ -116,6 +128,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
         setPhase(e.cancelled ? 'stopped' : 'finished');
         setStatus(
           `${e.cancelled ? 'Stopped' : 'Finished'} · ${e.count.toLocaleString()} ${e.count === 1 ? 'match' : 'matches'} · ${e.seconds.toFixed(1)}s` +
+          (e.reused ? ' · ' + e.reused.toLocaleString() + ' reused' : '') +
           (e.skipped ? ` · ${e.skipped} inaccessible ${e.skipped === 1 ? 'entry' : 'entries'}` : '') +
           (e.limited ? ' · ' + jobRefOptions.current.result_limit.toLocaleString() + ' result limit reached' : '') +
           (e.warnings.length ? ' · ' + e.warnings.join(' ') : '') +
@@ -222,7 +235,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
 
   const startSearch = async () => {
     if (busy || pending.current || !ready || !checkCriteria()) return;
-    const request = draft.forRun();
+    const request = { ...draft.forRun(), ...contentOptions };
     clearResults();
     setLastQuery(JSON.stringify(request));
     setPhase('running');
@@ -349,6 +362,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
 
       <main>
         <SearchBar
+          onDocuments={() => setDialog('documents')} indexed={indexed} ocr={!!ocrLanguage}
           onAppearance={() => setDialog({ type: 'appearance', value: appearance })}
           text={draft.text} setText={draft.setText} inputRef={inputRef} onFocusResults={focusResults}
           scope={draft.scope} setScope={draft.setScope} contentSearch={draft.contentSearch}
@@ -416,13 +430,21 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
         </footer>
       </main>
 
+      {dialog === 'documents' && <DocumentSettings roots={roots} indexed={indexed} language={ocrLanguage}
+        onClear={() => changeIndex([])} onClose={() => setDialog(null)}
+        onApply={(index, lang) => {
+          if (index !== indexed) changeIndex(index ? Array.from(new Set([...indexFolders, ...roots])) : indexFolders.filter(p => !roots.includes(p)));
+          setOcrLanguage(lang);
+          setDialog(null);
+          inputRef.current?.focus();
+        }} />}
       {dialog === 'search' && <SaveSearchDialog
         initialName={draft.text.trim().slice(0, 100) || 'Search ' + (draft.saved.length + 1)}
         scope={roots.join(' · ')} onClose={() => setDialog(null)}
         onSave={name => { draft.save(name); setDialog(null); inputRef.current?.focus(); }} />}
       {preview && <AppearanceDialog value={preview} onChange={value => setDialog({ type: 'appearance', value })}
         onApply={() => saveAppearance(preview)} onClose={() => setDialog(null)} />}
-      {dialog && dialog !== 'search' && dialog.type !== 'appearance' && <FilterDialog state={dialog}
+      {dialog && dialog !== 'search' && dialog !== 'documents' && dialog.type !== 'appearance' && <FilterDialog state={dialog}
         current={draft.currentFilter} filters={draft.filters} onClose={() => setDialog(null)}
         onSave={name => { draft.saveFilter(name); setDialog(null); }}
         onApply={applyFilter} onDelete={item => { draft.deleteFilter(item); setDialog(null); }} />}

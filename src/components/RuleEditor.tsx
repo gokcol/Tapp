@@ -81,7 +81,7 @@ function guidance({ field, op }: Rule): string {
   if (op === 'regex' || op === 'not_regex') return 'Use a regular expression without surrounding slashes. ^ matches the start and $ the end.';
   if (field === 'name_or_content') return 'Checks the name first, then reads text in ' + contentFormats + ' files if needed.';
   if (field === 'content') return (op === 'not_contains' ? 'Exclude this phrase from ' : 'Find this phrase in ') +
-    contentFormats + ' files. Content searches use Thorough mode.';
+    contentFormats + ' files. Choose Hybrid or Thorough.';
   if (field === 'stem') return 'Matches the name without its final extension. For report.pdf, enter report.';
   if (field === 'folder') return 'Search the names of containing folders. Use Path to include the item name.';
   if (field === 'path') return 'Search the full path, including the item name.';

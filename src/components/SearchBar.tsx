@@ -1,6 +1,6 @@
 import React from 'react';
 import {
-  BookmarkPlus, ChevronDown, CornerDownLeft, Eraser, FilePlus2, Languages, Layers,
+  BookmarkPlus, Database, ChevronDown, CornerDownLeft, Eraser, FilePlus2, Languages, Layers,
   PanelLeft, Plus, Search, Settings, SlidersHorizontal, Square, X,
 } from 'lucide-react';
 import { presets } from './SearchTools';
@@ -42,6 +42,9 @@ type Props = {
   hasCriteria: boolean;
   onSave: () => void;
   onAppearance: () => void;
+  onDocuments: () => void;
+  indexed: boolean;
+  ocr: boolean;
   sidebar: boolean;
   onToggleSidebar: () => void;
   children: React.ReactNode;
@@ -70,13 +73,13 @@ const scopeHelp: Record<SearchScope, string> = {
 export function SearchBar({
   text, setText, scope, setScope, contentSearch, mode, setMode, language, setLanguage, ready, busy, onStart, onStop, onFocusResults,
   onChooseLocation, roots, inputRef, languages, onImportPack, advanced, ruleCount,
-  onToggleRules, children, onPreset, onClear, hasCriteria, onSave, onAppearance, sidebar, onToggleSidebar,
+  onToggleRules, children, onPreset, onClear, hasCriteria, onSave, onAppearance, onDocuments, indexed, ocr, sidebar, onToggleSidebar,
   filters, onApplyFilter, onSaveFilter, favorites, recent, onSelect, folderSizes,
 }: Props) {
   const currentMode = modes.find(([key]) => key === mode)!;
   const scopeDescription = React.useId();
-  const modeHelp = contentSearch && folderSizes ? 'Content searches and folder totals both require Thorough mode.'
-    : contentSearch ? 'Content searches require Thorough mode. Select Name and remove content rules to change mode.'
+  const modeHelp = contentSearch && folderSizes ? 'Folder totals require Thorough mode.'
+    : contentSearch ? 'Hybrid prioritizes system index hits during a full content scan. Thorough skips the system index.'
     : folderSizes ? 'Turn off Calculate folder sizes in Search options to change mode.' : currentMode[2];
   const modeTitle = 'Search mode · ' + currentMode[1] + ' · ' + modeHelp;
   const languageTitle = 'Search language · ' + languages[language].name;
@@ -91,6 +94,11 @@ export function SearchBar({
         aria-expanded={sidebar} aria-controls="sidebar" onClick={onToggleSidebar}><PanelLeft /></button>
       <span className="scope-label">Search in</span>
       <LocationPicker roots={roots} onChoose={onChooseLocation} onSelect={onSelect} recent={recent} favorites={favorites} />
+      {contentSearch && <button className="document-options" data-active={indexed || ocr}
+        onClick={onDocuments} aria-haspopup="dialog" disabled={busy} aria-label="Index and OCR settings"
+        title={'Local index ' + (indexed ? 'on' : 'off') + ' · OCR ' + (ocr ? 'on' : 'off')}>
+        <Database /><span className="toolbar-label">{indexed && ocr ? 'Index + OCR' : indexed ? 'Index on' : ocr ? 'OCR on' : 'Index & OCR'}</span>
+      </button>}
       <button className="save-search" onClick={onSave} disabled={!roots.length} title="Save search" aria-label="Save search">
         <BookmarkPlus /><span className="toolbar-label">Save search</span>
       </button>
@@ -153,8 +161,8 @@ export function SearchBar({
       <div className="search-preferences">
         <label className="choice mode" title={modeTitle}>
           <Layers /><span className="toolbar-label">{currentMode[1]}</span><ChevronDown />
-          <select aria-label="Search mode" disabled={folderSizes || contentSearch} value={mode} onChange={e => setMode(e.target.value)}>
-            {modes.map(([key, title, detail]) => <option key={key} value={key}>{title} · {detail}</option>)}
+          <select aria-label="Search mode" disabled={folderSizes} value={mode} onChange={e => setMode(e.target.value)}>
+            {modes.map(([key, title, detail]) => <option key={key} value={key} disabled={contentSearch && key === 'fast'}>{title} · {detail}</option>)}
           </select>
         </label>
         <label className="choice language" title={languageTitle}>

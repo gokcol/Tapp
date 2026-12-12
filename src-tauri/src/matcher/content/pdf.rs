@@ -4,7 +4,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_PAGES: usize = 2_000;
 
-pub(super) fn extract(data: &[u8], cancel: &AtomicBool) -> Result<Document, &'static str> {
+pub(super) fn extract(
+    data: &[u8],
+    language: &str,
+    cancel: &AtomicBool,
+) -> Result<Document, &'static str> {
     if cancel.load(Ordering::Relaxed) {
         return Err("cancelled");
     }
@@ -37,6 +41,8 @@ pub(super) fn extract(data: &[u8], cancel: &AtomicBool) -> Result<Document, &'st
 
     let mut text = String::new();
     let mut page_starts = Vec::with_capacity(pages.len());
+    let mut ocr_pages = Vec::new();
+    let mut incomplete = false;
     for page in pages {
         if cancel.load(Ordering::Relaxed) {
             return Err("cancelled");
@@ -46,9 +52,26 @@ pub(super) fn extract(data: &[u8], cancel: &AtomicBool) -> Result<Document, &'st
                 .map_err(|_| "unreadable")?
                 .set("Kids", vec![Object::Reference(page)]);
         }
-        let body = pdf
+        let mut body = pdf
             .extract_text_with_limit(&[1], MAX_TEXT)
             .map_err(|_| "unreadable")?;
+        if !language.is_empty() && !incomplete && body.trim().is_empty() {
+            let number = page_starts.len() + 1;
+            // Keep native text available even if Poppler is missing or an
+            // OCR page times out. Never save a partial read in the index.
+            if ocr_pages.len() >= 50 {
+                incomplete = true;
+            } else {
+                match super::ocr::page(data, number, language, cancel) {
+                    Ok(text) => {
+                        body = text;
+                        ocr_pages.push(number);
+                    }
+                    Err("cancelled") => return Err("cancelled"),
+                    Err(_) => incomplete = true,
+                }
+            }
+        }
         if text.len() + body.len() + 1 > MAX_TEXT {
             return Err("too large");
         }
@@ -57,12 +80,16 @@ pub(super) fn extract(data: &[u8], cancel: &AtomicBool) -> Result<Document, &'st
         text.push('\n');
     }
     if text.trim().is_empty() {
-        return Err("no text");
+        return Err(if incomplete { "OCR failed" } else { "no text" });
     }
     Ok(Document {
         text,
-        page_starts,
-        docx: false,
+        locations: super::Locations {
+            page_starts,
+            ocr_pages,
+            incomplete,
+            ..Default::default()
+        },
     })
 }
 
@@ -107,10 +134,11 @@ mod tests {
         let mut data = Vec::new();
         pdf.save_to(&mut data).unwrap();
 
-        let doc = extract(&data, &AtomicBool::new(false)).unwrap();
-        assert_eq!(doc.page_starts.len(), 120);
-        for (i, &start) in doc.page_starts.iter().enumerate() {
+        let doc = extract(&data, "", &AtomicBool::new(false)).unwrap();
+        assert_eq!(doc.locations.page_starts.len(), 120);
+        for (i, &start) in doc.locations.page_starts.iter().enumerate() {
             let end = doc
+                .locations
                 .page_starts
                 .get(i + 1)
                 .copied()

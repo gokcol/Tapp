@@ -23,6 +23,7 @@ let receiveUpdate, revealError, chosenFolders, dialogError, locations, searchSta
 const { AppLayout } = loadComponents(fileURLToPath(new URL('../src/components/AppLayout.tsx', import.meta.url)), {
   '@tauri-apps/api/core': { invoke: async (command, args) => {
     calls.push({ command, args });
+    if (command === 'document_tools') return { languages: ['eng', 'tur'], pdf: true };
     if (command === 'home') return '/sample';
     if (command === 'search_locations') return locations;
     if (command === 'search') return searchStart;
@@ -495,13 +496,14 @@ test('content scopes keep filenames, dates and quotes literal while Name interpr
   assert.ok(button('Rules (4)'));
   for (const field of ['content', 'name_or_content']) {
     await change(queryScope(), field);
-    assert.equal(searchMode().value, 'thorough');
-    assert.equal(searchMode().disabled, true);
+    assert.equal(searchMode().value, 'hybrid');
+    assert.equal(searchMode().disabled, false);
+  assert.equal(searchMode().querySelector('option[value="fast"]').disabled, true);
     assert.match(container.querySelector('.mode').title, /content/i);
     assert.equal(container.querySelectorAll('.rule-chip').length, 1);
     await press(queryInput(), 'Enter');
     assert.deepEqual(lastSearch().query.rules, [{ field, op: 'contains', value: phrase }]);
-    assert.equal(lastSearch().query.mode, 'thorough');
+    assert.equal(lastSearch().query.mode, 'hybrid');
     await results([]);
   }
   await change(queryScope(), 'name');
@@ -520,11 +522,11 @@ test('manual content rules offer compatible comparisons and keep the selected mo
   const operators = () => [...ruleControl('Operator', 2).options].map(o => o.value).sort();
   const positive = ['contains', 'contains_all', 'contains_any', 'regex', 'words'];
   assert.deepEqual(operators(), [...positive, 'not_contains', 'not_regex'].sort());
-  assert.match(container.querySelector('.rule-guide').textContent, /PDF, DOCX, TXT, Markdown and CSV/);
+  assert.match(container.querySelector('.rule-guide').textContent, /PDF, DOCX, TXT, Markdown, CSV, Excel/);
   await change(ruleControl('Operator', 2), 'not_regex');
   await change(ruleControl('Value', 2), 'preliminary draft');
   await click(button('Search'));
-  assert.equal(lastSearch().query.mode, 'thorough');
+  assert.equal(lastSearch().query.mode, 'hybrid');
   assert.deepEqual(lastSearch().query.rules[1], { field: 'content', op: 'not_regex', value: 'preliminary draft' });
   await results([]);
   await change(ruleControl('Attribute', 2), 'name_or_content');
@@ -535,6 +537,7 @@ test('manual content rules offer compatible comparisons and keep the selected mo
   await click(searchOption('Calculate folder sizes'));
   await click(ruleControl('Remove rule', 2));
   assert.equal(searchMode().disabled, true);
+  assert.equal(searchMode().value, 'thorough');
   await click(searchOption('Calculate folder sizes'));
   assert.equal(searchMode().disabled, false);
   assert.equal(searchMode().value, 'fast');
@@ -919,7 +922,7 @@ test('a custom content filter restores its scope and can also narrow an existing
   assert.equal(queryScope().value, 'name');
   assert.equal(queryInput().value, 'PDFs');
   await click(button('Search'));
-  assert.equal(lastSearch().query.mode, 'thorough');
+  assert.equal(lastSearch().query.mode, 'hybrid');
   assert.deepEqual(lastSearch().query.rules, [{ field: 'extension', op: 'equals', value: 'pdf' }, content]);
 });
 
@@ -1129,7 +1132,8 @@ test('a saved Name + Content search restores literal text, extra filters and the
   await click(button('Review notes'));
   assert.equal(queryScope().value, 'name_or_content');
   assert.equal(queryInput().value, phrase);
-  assert.equal(searchMode().disabled, true);
+  assert.equal(searchMode().disabled, false);
+  assert.equal(searchMode().querySelector('option[value="fast"]').disabled, true);
   await click(button('Search'));
   assert.deepEqual(lastSearch().query.rules, [
     { field: 'name_or_content', op: 'contains', value: phrase },
@@ -1437,4 +1441,37 @@ test('Content quick filters replace incompatible formats while keeping the liter
     { field: 'content', op: 'contains', value: 'research' },
     { field: 'extension', op: 'equals_any', value: 'csv, tsv' },
   ]);
+});
+
+test('indexing is opt-in by folder and OCR is only sent on content queries', async () => {
+  assert.equal(container.querySelector('.document-options'), null);
+  await change(queryScope(), 'content');
+  await change(queryInput(), 'balance');
+  await click(container.querySelector('.preset.sheets'));
+  await click(container.querySelector('.document-options'));
+  const index = container.querySelector('[aria-label="Local index"]');
+  assert.equal(index.checked, false);
+  await click(index);
+  await change(container.querySelector('[aria-label="OCR language"]'), 'tur');
+  await click(button('Apply'));
+  await change(searchMode(), 'thorough');
+  await click(button('Search'));
+  assert.equal(lastSearch().query.mode, 'thorough');
+  assert.equal(lastSearch().query.local_index, true);
+  assert.equal(lastSearch().query.ocr_language, 'tur');
+  assert.equal(lastSearch().query.rules.at(-1).value, 'xlsx, xls, xlsm, ods');
+  await results([]);
+  await change(queryScope(), 'name');
+  await click(button('Search'));
+  assert.equal(lastSearch().query.local_index, undefined);
+  assert.equal(lastSearch().query.ocr_language, undefined);
+  await results([]);
+  await change(queryScope(), 'content');
+  await click(container.querySelector('.document-options'));
+  await click(button('Clear entire index'));
+  assert.equal(calls.some(c => c.command === 'clear_document_index'), false);
+  await click(button('Confirm deletion for all folders'));
+  assert.ok(calls.some(c => c.command === 'clear_document_index'));
+  assert.equal(container.querySelector('[aria-label="Local index"]').checked, false);
+  await click(button('Cancel'));
 });

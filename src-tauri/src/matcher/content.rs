@@ -1,7 +1,12 @@
 //! Read a supported document at most once per search, after cheaper checks.
 //! Only short original-text excerpts cross the webview boundary.
 use super::{Candidate, Fold, Matcher};
+pub(crate) mod local;
+mod markup;
+pub(crate) mod ocr;
+mod office;
 mod pdf;
+mod sheets;
 use crate::search::{entry, FileEntry, Rule};
 use rayon::prelude::*;
 use regex::{Regex, RegexBuilder};
@@ -20,11 +25,15 @@ const MAX_FILE: usize = 32 * 1024 * 1024;
 const MAX_TEXT: usize = 16 * 1024 * 1024;
 const MAX_PREVIEWS: usize = 5;
 
-pub(super) fn supported(path: &Path) -> bool {
+pub(super) fn supported(path: &Path, images: bool) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|ext| {
-            ["txt", "md", "markdown", "csv", "tsv", "docx", "pdf"]
+            images && ocr::image(ext)
+                || [
+                    "txt", "md", "markdown", "csv", "tsv", "docx", "pdf", "odt", "ods", "odp",
+                    "xlsx", "xls", "xlsm", "pptx", "ppsx", "htm", "html", "xml",
+                ]
                 .iter()
                 .any(|kind| ext.eq_ignore_ascii_case(kind))
         })
@@ -137,25 +146,52 @@ impl ReadTask<'_> {
     fn read(
         &self,
         matcher: &Matcher,
+        index: Option<&local::Index>,
         cancel: &AtomicBool,
-    ) -> Result<Option<FileEntry>, &'static str> {
+    ) -> Result<(Option<FileEntry>, bool), &'static str> {
         if cancel.load(Ordering::Relaxed) {
             return Err("cancelled");
         }
         // Never turn a failed document read into a successful exclusion.
-        let doc =
-            std::panic::catch_unwind(|| Document::read(&self.path, &self.meta, &self.ext, cancel))
+        let (file, actual) = Document::open(&self.path, &self.meta)?;
+        let key = index.and_then(|i| local::stamp(&actual, &matcher.ocr).map(|s| (i, s)));
+        let doc = match key.as_ref().map(|(i, s)| i.lookup(&self.path, s)) {
+            Some(local::Lookup::Reject) => return Ok((None, false)),
+            Some(local::Lookup::Found(doc)) => doc,
+            _ => {
+                let doc = std::panic::catch_unwind(|| {
+                    Document::read(&file, &actual, &self.ext, &matcher.ocr, cancel)
+                })
                 .unwrap_or(Err("unreadable"))?;
-        Ok(doc.evaluate(&self.rules, matcher, cancel).map(|evidence| {
+                if let Some((i, s)) = key {
+                    if !doc.locations.incomplete
+                        && !cancel.load(Ordering::Relaxed)
+                        && file
+                            .metadata()
+                            .ok()
+                            .and_then(|m| local::stamp(&m, &matcher.ocr))
+                            .as_ref()
+                            == Some(&s)
+                    {
+                        i.store(&self.path, &s, &doc);
+                    }
+                }
+                doc
+            }
+        };
+        let row = doc.evaluate(&self.rules, matcher, cancel).map(|evidence| {
             let mut row = entry(&self.path, &self.meta);
             row.matches = evidence;
             row
-        }))
+        });
+        Ok((row, doc.locations.incomplete))
     }
 }
 
 pub struct DocumentScan<'a> {
     pool: Option<rayon::ThreadPool>,
+    index: Option<local::Index>,
+    requested: bool,
     batch: Vec<ReadTask<'a>>,
     first_read: bool,
     capacity: usize,
@@ -166,7 +202,19 @@ pub struct DocumentScan<'a> {
 }
 
 impl<'a> DocumentScan<'a> {
-    pub fn new(matcher: &'a Matcher, cancel: &'a AtomicBool, overlaps: bool, limit: usize) -> Self {
+    pub fn new(
+        matcher: &'a Matcher,
+        cancel: &'a AtomicBool,
+        overlaps: bool,
+        q: &crate::search::Query,
+    ) -> Self {
+        let limit = q.result_limit;
+        let requested = q.local_index && matcher.has_content();
+        let index = q
+            .index_file
+            .as_deref()
+            .filter(|_| requested)
+            .and_then(|p| local::Index::open(p, q));
         let workers = if matcher.has_content() {
             std::thread::available_parallelism()
                 .map_or(2, usize::from)
@@ -192,11 +240,30 @@ impl<'a> DocumentScan<'a> {
                 1
             },
             pool,
+            index,
+            requested,
             batch: Vec::new(),
             first_read: true,
             processed: overlaps.then(HashSet::new),
             skipped: BTreeMap::new(),
         }
+    }
+
+    pub fn finish(&self, warnings: &mut Vec<String>) -> usize {
+        if let Some(i) = &self.index {
+            i.finish();
+        }
+        if self.requested
+            && self
+                .index
+                .as_ref()
+                .is_none_or(|i| i.failed.load(Ordering::Relaxed))
+        {
+            warnings.push("Local index unavailable or full. Used direct reads.".into());
+        }
+        self.index
+            .as_ref()
+            .map_or(0, |i| i.hits.load(Ordering::Relaxed))
     }
 
     pub fn warnings(&self) -> Vec<String> {
@@ -252,7 +319,7 @@ impl<'a> DocumentScan<'a> {
         if pending.is_empty() {
             return Some(None);
         }
-        if !meta.is_file() || !supported(path) {
+        if !meta.is_file() || !supported(path, !m.ocr.is_empty()) {
             return None;
         }
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
@@ -295,7 +362,10 @@ impl<'a> DocumentScan<'a> {
             }
             Some(Some(task)) => {
                 // Keep large reads serial. Queue paths, never file buffers.
-                let large = meta.len() > 1024 * 1024;
+                let large = meta.len() > 1024 * 1024
+                    || task.ext == "xls"
+                    || (!self.matcher.ocr.is_empty()
+                        && (task.ext == "pdf" || ocr::image(&task.ext)));
                 if large && !self.flush(emit) {
                     return false;
                 }
@@ -319,7 +389,7 @@ impl<'a> DocumentScan<'a> {
         if self.batch.is_empty() {
             return true;
         }
-        let read = |task: &ReadTask| task.read(self.matcher, self.cancel);
+        let read = |task: &ReadTask| task.read(self.matcher, self.index.as_ref(), self.cancel);
         let results: Vec<_> = match &self.pool {
             Some(pool) if self.batch.len() > 1 => {
                 pool.install(|| self.batch.par_iter().map(read).collect())
@@ -332,13 +402,20 @@ impl<'a> DocumentScan<'a> {
                 return false;
             }
             let row = match result {
-                Ok(row) => row,
+                Ok((row, incomplete)) => {
+                    if incomplete {
+                        *self.skipped.entry("PDFs with incomplete OCR").or_default() += 1;
+                    }
+                    row
+                }
                 Err("cancelled") => return false,
                 Err(reason) => {
                     let label = match reason {
                         "too large" => "over document limits",
                         "no text" => "without readable text",
                         "encrypted" => "encrypted documents",
+                        "missing OCR" => "missing OCR tools",
+                        "OCR failed" => "failed OCR reads",
                         "offline" => "offline documents",
                         _ => "unreadable documents",
                     };
@@ -372,19 +449,43 @@ fn offline(_meta: &Metadata) -> bool {
     }
 }
 
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Locations {
+    page_starts: Vec<usize>,
+    slides: bool,
+    paragraphs: bool,
+    image: bool,
+    incomplete: bool,
+    ocr_pages: Vec<usize>,
+    sheets: Vec<String>,
+    // UTF-8 offset, sheet index and zero-based row and column
+    cells: Vec<[u32; 4]>,
+}
+
 struct Document {
     text: String,
-    page_starts: Vec<usize>,
-    docx: bool,
+    locations: Locations,
 }
 
 impl Document {
-    fn read(
-        path: &Path,
-        meta: &Metadata,
-        ext: &str,
-        cancel: &AtomicBool,
-    ) -> Result<Self, &'static str> {
+    fn empty() -> Self {
+        Self {
+            text: String::new(),
+            locations: Locations::default(),
+        }
+    }
+
+    fn finish(self) -> Result<Self, &'static str> {
+        if self.text.len() > MAX_TEXT {
+            return Err("too large");
+        }
+        if self.text.trim().is_empty() {
+            return Err("no text");
+        }
+        Ok(self)
+    }
+
+    fn open(path: &Path, meta: &Metadata) -> Result<(std::fs::File, Metadata), &'static str> {
         if offline(meta) {
             return Err("offline");
         }
@@ -403,11 +504,23 @@ impl Document {
             use std::os::windows::fs::OpenOptionsExt;
             options.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
         }
-        let mut file = options.open(path).map_err(|_| "unreadable")?;
+        let file = options.open(path).map_err(|_| "unreadable")?;
         let actual = file.metadata().map_err(|_| "unreadable")?;
         if !actual.is_file() || offline(&actual) {
             return Err("unreadable");
         }
+        if actual.len() > MAX_FILE as u64 {
+            return Err("too large");
+        }
+        Ok((file, actual))
+    }
+    fn read(
+        mut file: &std::fs::File,
+        meta: &Metadata,
+        ext: &str,
+        language: &str,
+        cancel: &AtomicBool,
+    ) -> Result<Self, &'static str> {
         let mut data = Vec::with_capacity(meta.len() as usize);
         let mut buffer = [0; 65536];
         loop {
@@ -423,14 +536,23 @@ impl Document {
             }
             data.extend_from_slice(&buffer[..n]);
         }
-        if ext == "pdf" {
-            return pdf::extract(&data, cancel);
+        match ext {
+            "pdf" => return pdf::extract(&data, language, cancel),
+            _ if ocr::image(ext) && !language.is_empty() => {
+                return ocr::picture(&data, language, cancel)
+            }
+            "xlsx" | "xls" | "xlsm" => return sheets::excel(&data, ext, cancel),
+            "odt" | "ods" | "odp" | "pptx" | "ppsx" => return office::extract(&data, ext, cancel),
+            "htm" | "html" | "xml" => return markup::extract(&data, ext, cancel),
+            _ => (),
         }
         let text = crate::document::extract(&data, ext, cancel)?;
         Ok(Self {
             text,
-            page_starts: vec![],
-            docx: ext == "docx",
+            locations: Locations {
+                paragraphs: ext == "docx",
+                ..Default::default()
+            },
         })
     }
 
@@ -455,7 +577,7 @@ impl Document {
                     if cancel.load(Ordering::Relaxed) {
                         return None;
                     }
-                    if !rule.test(haystack) {
+                    if (rule.negative && self.locations.incomplete) || !rule.test(haystack) {
                         if !matcher.any {
                             return None;
                         }
@@ -502,18 +624,38 @@ impl Document {
 
     fn excerpt(&self, range: Range<usize>) -> Preview {
         let prefix = &self.text[..range.start];
-        let location = if self.page_starts.is_empty() {
+        let loc = &self.locations;
+        let location = if loc.image {
+            "Image · OCR".to_owned()
+        } else if !loc.cells.is_empty() {
+            let i = loc
+                .cells
+                .partition_point(|cell| cell[0] as usize <= range.start);
+            let [_, sheet, row, col] = loc.cells[i.saturating_sub(1)];
+            format!(
+                "{} · {}{}",
+                loc.sheets
+                    .get(sheet as usize)
+                    .map_or("Sheet", String::as_str),
+                sheets::column(col),
+                row.saturating_add(1)
+            )
+        } else if loc.page_starts.is_empty() {
             let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
-            if self.docx {
+            if loc.paragraphs {
                 format!("Paragraph {line}")
             } else {
                 format!("Line {line}")
             }
         } else {
-            format!(
-                "Page {}",
-                self.page_starts.partition_point(|&i| i <= range.start)
-            )
+            let page = loc.page_starts.partition_point(|&i| i <= range.start);
+            let label = if loc.slides { "Slide" } else { "Page" };
+            let method = if loc.ocr_pages.contains(&page) {
+                " · OCR"
+            } else {
+                ""
+            };
+            format!("{label} {page}{method}")
         };
         let start = prefix.char_indices().rev().nth(59).map_or(0, |(i, _)| i);
         let hit = &self.text[range.clone()];

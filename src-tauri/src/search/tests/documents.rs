@@ -350,3 +350,221 @@ fn parallel_reads_preserve_order_limit_and_first_result_delivery() {
     });
     assert_eq!(names(rows), expected);
 }
+
+fn package_parts(path: &Path, parts: &[(&str, &str)]) {
+    let mut file = zip::ZipWriter::new(fs::File::create(path).unwrap());
+    for (name, body) in parts {
+        file.start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        file.write_all(body.as_bytes()).unwrap();
+    }
+    file.finish().unwrap();
+}
+
+#[test]
+fn markup_excludes_script_style_attributes_and_external_entities() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("page.HTM"),r#"<p class="secret">Türk<b>çe</b> &amp; français</p><style>.secret</style><script>if (x < a) secret()</script>"#).unwrap();
+    fs::write(
+        root.join("data.xml"),
+        "<r attr='secret'><a>Türkçe &amp; <![CDATA[français]]></a></r>",
+    )
+    .unwrap();
+    fs::write(
+        root.join("unsafe.xml"),
+        "<!DOCTYPE a [<!ENTITY x SYSTEM 'file:///nowhere'>]><a>&x;</a>",
+    )
+    .unwrap();
+    let (rows, done) = collect(request(root, "Türkçe & français"));
+    assert_eq!(rows.len(), 2, "{done}");
+    assert_eq!(done["warnings"][0], "1 unreadable documents");
+    assert!(collect(request(root, "secret")).0.is_empty());
+    let mut q = request(root, "secret");
+    q.rules[0].op = "not_contains".into();
+    assert_eq!(collect(q).0.len(), 2);
+}
+
+#[test]
+fn sparse_cells_and_reordered_slides_have_precise_locations() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    package_parts(
+        &root.join("table.ods"),
+        &[(
+            "content.xml",
+            r#"<doc><office:body><table:table table:name="R&amp;D">
+        <table:table-row table:number-rows-repeated="98"/><table:table-row><table:table-cell table:number-columns-repeated="26"/>
+        <table:table-cell><text:p>Report<text:s/>complete</text:p></table:table-cell></table:table-row>
+        </table:table></office:body></doc>"#,
+        )],
+    );
+    package_parts(
+        &root.join("deck.pptx"),
+        &[
+            (
+                "ppt/presentation.xml",
+                r#"<p:presentation><p:sldIdLst><p:sldId r:id="s2"/><p:sldId r:id="s1"/></p:sldIdLst></p:presentation>"#,
+            ),
+            (
+                "ppt/_rels/presentation.xml.rels",
+                r#"<Relationships><Relationship Id="s1" Target="slides/slide1.xml"/><Relationship Id="s2" Target="slides/slide2.xml"/></Relationships>"#,
+            ),
+            (
+                "ppt/slides/slide1.xml",
+                "<a:p><a:t>Re</a:t><a:t>port complete</a:t></a:p>",
+            ),
+            ("ppt/slides/slide2.xml", "<p:sld/>"),
+            (
+                "ppt/slides/slide3.xml",
+                "<a:p><a:t>Report complete</a:t></a:p>",
+            ),
+        ],
+    );
+    let (rows, done) = collect(request(root, "report complete"));
+    assert_eq!(rows.len(), 2, "{done}");
+    for row in rows {
+        assert_eq!(row["match_count"], 1);
+        assert_eq!(
+            row["previews"][0]["location"],
+            if row["extension"] == "ods" {
+                "R&D · AA99"
+            } else {
+                "Slide 2"
+            }
+        );
+    }
+}
+
+#[test]
+fn hybrid_keeps_unindexed_files_and_treats_input_as_data() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("document.txt"), "alpha's / \"$() beta").unwrap();
+    let mut q = request(dir.path(), "alpha's / \"$() beta");
+    q.mode = "hybrid".into();
+    assert_eq!(priority::term(&q).as_deref(), Some("alpha"));
+    assert!(priority::sql("C:\\O'Brien", Some("alpha")).contains("SCOPE='file:C:/O''Brien'"));
+    assert_eq!(collect(q.clone()).0.len(), 1);
+    q.rules[0].op = "not_contains".into();
+    assert!(priority::term(&q).is_none());
+    assert!(collect(q).0.is_empty());
+}
+
+#[test]
+fn index_matches_direct_scan_and_refreshes_changes_without_stale_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("files");
+    fs::create_dir(&root).unwrap();
+    let db = dir.path().join("content.sqlite3");
+    let text = root.join("invoice.txt");
+    fs::write(&text, "CAFÉ\nAnnual report").unwrap();
+    pdf(&root.join("first.pdf"), &["Annual report"]);
+    let mut q = request(&root, "annual report");
+    q.index_file = Some(db.clone());
+    let expected = collect(q.clone()).0;
+    assert!(!db.exists());
+    q.local_index = true;
+    let (first, done) = collect(q.clone());
+    assert_eq!(first.len(), expected.len(), "{done}");
+    assert!(db.exists());
+    let (second, done) = collect(q.clone());
+    assert_eq!(done["reused"], 2, "{done}");
+    assert_eq!(
+        first.iter().map(|r| &r["previews"]).collect::<Vec<_>>(),
+        second.iter().map(|r| &r["previews"]).collect::<Vec<_>>()
+    );
+    for (op, value, expected) in [
+        ("contains", "nnua", 2),
+        ("contains", "unrelated", 0),
+        ("regex", "report$", 1),
+        ("contains_any", "fee,report", 2),
+        ("not_contains", "café", 1),
+    ] {
+        let mut alt = q.clone();
+        alt.rules[0] = rule("content", op, value);
+        let (rows, done) = collect(alt);
+        assert_eq!(rows.len(), expected, "{op}: {done}");
+        assert_eq!(done["reused"], 2);
+    }
+    let mut alt = q.clone();
+    alt.rules[0].value = "cafe".into();
+    alt.diacritics_sensitive = false;
+    assert_eq!(collect(alt).0.len(), 1);
+    fs::write(text, "revised").unwrap();
+    fs::remove_file(root.join("first.pdf")).unwrap();
+    assert_eq!(collect(q.clone()).0.len(), 0);
+    q.rules[0].value = "revised".into();
+    let (rows, done) = collect(q);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(done["reused"], 1);
+    crate::matcher::content::local::clear(&db).unwrap();
+    assert!(!db.exists());
+}
+
+#[test]
+#[ignore = "release benchmark for first and repeated local index searches"]
+fn benchmark_local_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("files");
+    fs::create_dir(&root).unwrap();
+    for i in 0..300 {
+        let mut pages = ["Summary of the financial year."; 8];
+        if i % 10 == 0 {
+            pages[7] = "The annual budget is on file.";
+        }
+        pdf(&root.join(format!("{i}.pdf")), &pages);
+    }
+    let mut q = request(&root, "annual budget");
+    q.index_file = Some(dir.path().join("db"));
+    for (scenario, iterations) in [("direct", 5), ("build", 1), ("repeated", 5)] {
+        q.local_index = scenario != "direct";
+        let mut times = vec![];
+        for _ in 0..iterations {
+            let start = Instant::now();
+            let (rows, done) = collect(q.clone());
+            times.push(start.elapsed());
+            assert_eq!(rows.len(), 30, "{done}");
+            assert_eq!(
+                done["reused"],
+                if scenario == "repeated" { 300 } else { 0 },
+                "{done}"
+            );
+            assert_eq!(done["warnings"], serde_json::json!([]));
+        }
+        times.sort();
+        eprintln!(
+            "300 PDFs, 30 matches · {scenario}: {:?}",
+            times[iterations / 2]
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires generated desktop fixtures and local OCR tools"]
+fn desktop_formats() {
+    let root = PathBuf::from(std::env::var_os("TAPP_FIXTURES").unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let mut q = request(&root, "amber lantern");
+    q.index_file = Some(dir.path().join("db"));
+    q.local_index = true;
+    q.ocr_language = "eng".into();
+    for i in 0..2 {
+        q.mode = "hybrid".into();
+        let (rows, done) = collect(q.clone());
+        for row in &rows {
+            let expected = match row["extension"].as_str().unwrap() {
+                "xls" | "xlsx" | "ods" => "Balance · AA32",
+                "pptx" | "odp" => "Slide 2",
+                "pdf" => "Page 2 · OCR",
+                "png" => "Image · OCR",
+                "html" | "odt" => "Paragraph 1",
+                "txt" | "xml" => "Line 1",
+                _ => panic!("Unexpected fixture"),
+            };
+            assert_eq!(row["previews"][0]["location"], expected);
+        }
+        eprintln!("{done}");
+        assert_eq!(rows.len(), 11);
+        assert_eq!(done["reused"], i * 11);
+    }
+}

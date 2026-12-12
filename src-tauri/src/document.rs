@@ -18,7 +18,7 @@ const CHUNK: usize = 32 * 1024;
 const WORD: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const STRICT_WORD: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
 
-fn check(cancel: &AtomicBool) -> Result<(), &'static str> {
+pub(crate) fn check(cancel: &AtomicBool) -> Result<(), &'static str> {
     if cancel.load(Ordering::Relaxed) {
         return Err("cancelled");
     }
@@ -41,7 +41,10 @@ pub fn extract(data: &[u8], ext: &str, cancel: &AtomicBool) -> Result<String, &'
 
 // Accept UTF-8 and explicitly marked UTF-16. Never turn bad bytes into
 // replacement characters: that could make a negative search appear to match.
-fn decode<'a>(data: &'a [u8], cancel: &AtomicBool) -> Result<Cow<'a, str>, &'static str> {
+pub(crate) fn decode<'a>(
+    data: &'a [u8],
+    cancel: &AtomicBool,
+) -> Result<Cow<'a, str>, &'static str> {
     let (encoding, skip) = Encoding::for_bom(data).unwrap_or((UTF_8, 0));
     let mut bytes = &data[skip..];
     let text = if encoding == UTF_8 {

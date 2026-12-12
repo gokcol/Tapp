@@ -124,8 +124,14 @@ try {
   await writeFile(join(fixture, 'Project notes.txt'), 'Design review\r\nUse an amber lantern for the opening scene.\r\n');
   await page.getByRole('button', {name:'Clear all', exact:true}).click();
   await page.getByRole('combobox', {name:'Search scope', exact:true}).selectOption('content');
+  const indexSettings = page.getByRole('button', { name: 'Index and OCR settings' });
+  await indexSettings.click();
+  const indexToggle = page.getByRole('checkbox', { name: 'Local index' });
+  assert.equal(await indexToggle.isChecked(), false);
+  await indexToggle.check();
+  await page.getByRole('dialog').getByRole('button', { name:'Apply', exact:true }).click();
   await query.fill(phrase);
-  assert.equal(await page.getByRole('combobox', {name:'Search mode'}).inputValue(), 'thorough');
+  assert.equal(await page.getByRole('combobox', {name:'Search mode'}).inputValue(), 'hybrid');
   await query.press('Enter');
   await status.filter({hasText:/Finished · 1 match\b/}).waitFor();
   const note = results.locator('.row').filter({hasText:'Project notes.txt'});
@@ -138,7 +144,15 @@ try {
   assert.equal(await matches.locator('.preview-location').textContent(), 'Line 2');
   assert.equal(await matches.locator('.match-excerpt mark').textContent(), phrase);
   assert.match(await matches.locator('.match-excerpt').textContent(), /for the opening scene/);
-  await writeFile(join(output, 'native-smoke.json'), JSON.stringify({packagedActivation:true,metadataSearch:true,naturalLanguageRules:true,unicodeFileNames:true,csvFormulaEscaping:true,favorites:true,recentFolders:true,resultFilter:true,compactRows:true,openFolder:true,indexStatus,appearanceRoundTrip:true,contentSearch:true,highlightedExcerpt:true},null,2));
+  await query.fill('opening scene');
+  await query.press('Enter');
+  await status.filter({hasText:/Finished · 1 match.*[1-9]\d* reused/}).waitFor();
+  assert.equal(await highlight.textContent(), 'opening scene');
+  await indexSettings.click();
+  await page.getByRole('button', {name: 'Clear entire index'}).click();
+  await page.getByRole('button', {name: 'Confirm deletion for all folders'}).click();
+  await page.getByText('Index cleared for all folders.', {exact:true}).waitFor();
+  await writeFile(join(output, 'native-smoke.json'), JSON.stringify({packagedActivation:true,metadataSearch:true,naturalLanguageRules:true,unicodeFileNames:true,csvFormulaEscaping:true,favorites:true,recentFolders:true,resultFilter:true,compactRows:true,openFolder:true,indexStatus,appearanceRoundTrip:true,contentSearch:true,highlightedExcerpt:true,localIndexReuseAndClear:true},null,2));
 } catch (error) {
   if (page) {
     await page.screenshot({path:join(output, 'failure.png')}).catch(()=>{});
