@@ -1,0 +1,370 @@
+//! Persistent, per-root snapshots. Contents and names share a single SQLite
+//! budget, transaction and clear guard. Never materialize a list of all paths.
+use super::{normalized, Index};
+use crate::search::{kind, millis, Query};
+use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension, Result};
+use std::{
+    fs::Metadata,
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
+
+pub(super) const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS scopes(
+ id INTEGER PRIMARY KEY, root TEXT UNIQUE NOT NULL, generation INTEGER NOT NULL, ready INTEGER NOT NULL, entries INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS files(
+ id INTEGER PRIMARY KEY, scope INTEGER, path TEXT, depth INTEGER, ext TEXT, kind TEXT,
+ size INTEGER, modified INTEGER, created INTEGER, accessed INTEGER, generation INTEGER, UNIQUE(scope,path));
+CREATE INDEX IF NOT EXISTS by_extension ON files(scope,ext);
+CREATE INDEX IF NOT EXISTS by_kind ON files(scope,kind);
+CREATE INDEX IF NOT EXISTS by_modified ON files(scope,modified);
+CREATE INDEX IF NOT EXISTS by_size ON files(scope,size);
+CREATE VIRTUAL TABLE IF NOT EXISTS filenames USING fts5(
+ name, tokenize='trigram case_sensitive 1', content='', contentless_delete=1, detail=none);
+CREATE TRIGGER IF NOT EXISTS forget_filename AFTER DELETE ON files BEGIN
+ DELETE FROM filenames WHERE rowid=old.id;
+END;";
+
+#[derive(Clone, Copy)]
+pub(crate) struct Scope {
+    id: i64,
+    generation: i64,
+}
+
+impl Index {
+    pub(crate) fn begin_root(&self, root: &Path) -> Result<Scope> {
+        self.state.lock().unwrap().db.query_row(
+            "INSERT INTO scopes(root,generation,ready) VALUES (?,1,0)
+             ON CONFLICT(root) DO UPDATE SET generation=generation+1,ready=0 RETURNING id,generation",
+            [root.to_string_lossy()],|r| Ok(Scope{id:r.get(0)?,generation:r.get(1)?}))
+    }
+
+    pub(crate) fn scope(&self, root: &Path) -> Result<Option<Scope>> {
+        self.state
+            .lock()
+            .unwrap()
+            .db
+            .query_row(
+                "SELECT id,generation FROM scopes WHERE root=? AND ready=1",
+                [root.to_string_lossy()],
+                |r| {
+                    Ok(Scope {
+                        id: r.get(0)?,
+                        generation: r.get(1)?,
+                    })
+                },
+            )
+            .optional()
+    }
+
+    pub(crate) fn record(
+        &self,
+        scope: Scope,
+        path: &Path,
+        depth: usize,
+        meta: &Metadata,
+    ) -> Result<()> {
+        let Some(text) = path.to_str() else {
+            return Ok(());
+        };
+        let mut s = self.state.lock().unwrap();
+        if s.pending == 0 {
+            s.db.execute_batch("BEGIN IMMEDIATE")?;
+        }
+        let db = &s.db;
+        let size = meta.len().min(i64::MAX as u64) as i64;
+        let depth = depth as i64;
+        let modified = meta.modified().map(millis).unwrap_or(0) as i64;
+        let created = meta.created().ok().map(|t| millis(t) as i64);
+        let accessed = meta.accessed().ok().map(|t| millis(t) as i64);
+        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+        let added=normalized().with_text(ext,false,|ext|db.prepare_cached(
+            "INSERT INTO files(scope,path,depth,ext,kind,size,modified,created,accessed,generation)
+             VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(scope,path) DO NOTHING")?.execute(
+                 params![scope.id,text,depth,ext,kind(meta),size,modified,created,accessed,scope.generation]))?;
+        if added > 0 {
+            let id = db.last_insert_rowid();
+            db.prepare_cached("UPDATE scopes SET entries=entries+1 WHERE id=? AND ready=1")?
+                .execute([scope.id])?;
+            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or(text);
+            normalized().with_text(name, false, |name| {
+                db.prepare_cached("INSERT INTO filenames(rowid,name) VALUES(?,?)")?
+                    .execute(params![id, name])
+            })?;
+        } else {
+            db.prepare_cached("UPDATE files SET depth=?,kind=?,size=?,modified=?,created=?,accessed=?,generation=? WHERE scope=? AND path=?")?
+                .execute(params![depth,kind(meta),size,modified,created,accessed,scope.generation,scope.id,text])?;
+        }
+        s.pending += 1;
+        if s.pending >= 512 {
+            s.db.execute_batch("COMMIT")?;
+            s.pending = 0;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn remove_record(&self, scope: Scope, path: &Path) -> Result<()> {
+        let s = self.state.lock().unwrap();
+        if s.db.execute(
+            "DELETE FROM files WHERE scope=? AND path=?",
+            params![scope.id, path.to_string_lossy()],
+        )? > 0
+        {
+            s.db.execute(
+                "UPDATE scopes SET entries=entries-1 WHERE id=? AND ready=1",
+                [scope.id],
+            )?;
+        }
+        Ok(())
+    }
+
+    // Commit in chunks. A stopped or interrupted build must never be marked ready.
+    pub(crate) fn complete_root(&self, scope: Scope, stop: &AtomicBool) -> Result<()> {
+        self.finish();
+        let s = self.state.lock().unwrap();
+        while !stop.load(Ordering::Relaxed) && !self.failed.load(Ordering::Relaxed) {
+            let n=s.db.execute("DELETE FROM files WHERE id IN (SELECT id FROM files WHERE scope=? AND generation<>? LIMIT 1024)",
+                               params![scope.id,scope.generation])?;
+            if n == 0 {
+                s.db.execute("UPDATE scopes SET ready=1,entries=(SELECT count(*) FROM files WHERE scope=?1) WHERE id=?1 AND generation=?2",
+                    params![scope.id,scope.generation])?;
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn forget_root(&self, root: &Path) -> Result<()> {
+        let s = self.state.lock().unwrap();
+        let root = root.to_string_lossy();
+        s.db.execute("UPDATE scopes SET ready=0 WHERE root=?", [&root])?;
+        while s.db.execute("DELETE FROM files WHERE id IN (SELECT id FROM files WHERE scope=(SELECT id FROM scopes WHERE root=?) LIMIT 1024)",[&root])?>0 {}
+        s.db.execute("DELETE FROM scopes WHERE root=?", [&root])?;
+        Ok(())
+    }
+}
+
+// Push down necessary conditions only. All candidates pass the regular
+// matcher and live metadata checks before they can reach a result batch.
+fn filename_grams(text: &str, fragments: bool) -> Option<String> {
+    // Include digits and punctuation across token boundaries. FTS5 detail=none
+    // accepts single trigrams, so intersect a bounded number and verify in Rust.
+    normalized().with_text(text, false, |s| {
+        let literal = if fragments {
+            s.split_whitespace().max_by_key(|s| s.len())?
+        } else {
+            s
+        };
+        let chars: Vec<char> = literal.chars().take(96).collect();
+        if chars.len() < 3 || chars.contains(&'\0') {
+            return None;
+        }
+        let grams = chars
+            .windows(3)
+            .step_by((chars.len() - 2).div_ceil(16))
+            .map(|w| format!("\"{}\"", w.iter().collect::<String>().replace('"', "\"\"")))
+            .collect::<Vec<_>>();
+        Some(grams.join(" AND "))
+    })
+}
+
+struct Plan {
+    from: &'static str,
+    cursor: &'static str,
+    filters: String,
+    args: Vec<Value>,
+}
+impl Plan {
+    fn new(q: &Query) -> Self {
+        let mut plan = Self {
+            from: "files f",
+            cursor: "f.id",
+            filters: String::new(),
+            args: vec![],
+        };
+        if q.any && q.rules.len() > 1 {
+            return plan;
+        }
+        let standard = !q.case_sensitive && q.diacritics_sensitive && q.language != "tr";
+        if q.rules.iter().any(|r| r.field == "content") {
+            if let Some(grams) = super::required(q) {
+                plan.from="terms CROSS JOIN documents d ON d.id=terms.rowid CROSS JOIN files f ON f.path=CAST(d.path AS TEXT)";
+                plan.cursor = "terms.rowid";
+                plan.filters.push_str(" AND terms MATCH ?");
+                plan.args.push(grams.into());
+            } else {
+                // Semantic, short and case-sensitive queries still need text.
+                // Skip files without a document instead of statting every path.
+                plan.from = "documents d CROSS JOIN files f ON f.path=CAST(d.path AS TEXT)";
+                plan.cursor = "d.id";
+            }
+        }
+        for r in &q.rules {
+            match r.field.as_str() {
+                "name"
+                    if standard
+                        && plan.cursor == "f.id"
+                        && matches!(
+                            r.op.as_str(),
+                            "contains" | "contains_all" | "starts" | "ends" | "equals"
+                        ) =>
+                {
+                    if let Some(grams) = filename_grams(&r.value, r.op == "contains_all") {
+                        plan.from = "filenames CROSS JOIN files f ON f.id=filenames.rowid";
+                        plan.cursor = "filenames.rowid";
+                        plan.filters.push_str(" AND filenames MATCH ?");
+                        plan.args.push(grams.into());
+                    }
+                }
+                "extension" | "kind" if standard && r.op == "equals" => {
+                    plan.filters.push_str(if r.field == "kind" {
+                        " AND f.kind=?"
+                    } else {
+                        " AND f.ext=?"
+                    });
+                    plan.args.push(
+                        normalized()
+                            .with_text(&r.value, false, str::to_owned)
+                            .into(),
+                    );
+                }
+                "size" | "modified" | "created" | "accessed" => {
+                    let field = match r.field.as_str() {
+                        "size" => "size",
+                        "modified" => "modified",
+                        "created" => "created",
+                        _ => "accessed",
+                    };
+                    match r.op.as_str() {
+                        "within" => {
+                            if let Some((a, b)) = r.value.split_once(',') {
+                                if let (Ok(a), Ok(b)) =
+                                    (a.trim().parse::<i64>(), b.trim().parse::<i64>())
+                                {
+                                    plan.filters
+                                        .push_str(&format!(" AND f.{field} BETWEEN ? AND ?"));
+                                    plan.args.extend([Value::Integer(a), Value::Integer(b)]);
+                                }
+                            }
+                        }
+                        "equals" | "greater" | "less" | "before" | "after" => {
+                            if let Ok(v) = r.value.trim().parse::<f64>() {
+                                let op = match r.op.as_str() {
+                                    "greater" | "after" => ">",
+                                    "less" | "before" => "<",
+                                    _ => "=",
+                                };
+                                plan.filters.push_str(&format!(" AND f.{field}{op}?"));
+                                plan.args.push(v.into());
+                            }
+                        }
+                        _ => (),
+                    }
+                }
+                _ => (),
+            }
+        }
+        plan
+    }
+}
+
+// Fail the whole query before emitting any partial results for mixed scopes.
+pub(crate) fn check_ready(q: &Query) -> std::result::Result<(), String> {
+    let missing =
+        "Local index not ready. Refresh the selected folders in Index & OCR or choose Hybrid.";
+    let path = q.index_file.as_ref().ok_or(missing)?;
+    let check = || -> Result<bool> {
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(std::time::Duration::from_millis(150))?;
+        let mut stmt = db.prepare("SELECT 1 FROM scopes WHERE root=? AND ready=1")?;
+        for root in &q.roots {
+            if !stmt.exists([root])? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    check()
+        .unwrap_or(false)
+        .then_some(())
+        .ok_or_else(|| missing.into())
+}
+
+pub(crate) fn read(
+    q: &Query,
+    cancel: &Arc<AtomicBool>,
+    mut visit: impl FnMut(&Path, &Path) -> bool,
+) -> Result<(), String> {
+    let db = q.index_file.as_ref().ok_or("Local index unavailable.")?;
+    let _guard = super::ACTIVE
+        .try_read()
+        .map_err(|_| "Index is being cleared.")?;
+    let missing = "Build the selected folders in Index & OCR first, or choose Hybrid.";
+    if !db.is_file() {
+        return Err(missing.into());
+    }
+    let mut read = || -> Result<bool> {
+        let mut conn = Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.busy_timeout(std::time::Duration::from_millis(150))?;
+        conn.execute_batch(&format!(
+            "PRAGMA cache_size=-{}; PRAGMA temp_store=FILE",
+            q.policy.cache_mib * 1024
+        ))?;
+        let stop = cancel.clone();
+        conn.progress_handler(2000, Some(move || stop.load(Ordering::Relaxed)))?;
+        let plan = Plan::new(q);
+        let sql=format!("SELECT {key}, f.path FROM {from} WHERE f.scope=? AND f.depth<=? AND {key}>? {filters} ORDER BY {key} LIMIT 256",
+            key=plan.cursor,from=plan.from,filters=plan.filters);
+        let mut stmt = conn.prepare(&sql)?;
+        for root in &q.roots {
+            let Some(scope) = conn
+                .query_row(
+                    "SELECT id FROM scopes WHERE root=? AND ready=1",
+                    [root],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?
+            else {
+                return Ok(false);
+            };
+            let root = Path::new(root);
+            let mut cursor = 0i64;
+            while !cancel.load(Ordering::Relaxed) {
+                let fixed = [
+                    Value::Integer(scope),
+                    Value::Integer(q.max_depth as i64),
+                    Value::Integer(cursor),
+                ];
+                // Release the read lock before visiting files or storing vectors.
+                let page = stmt
+                    .query_map(params_from_iter(fixed.iter().chain(&plan.args)), |r| {
+                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                    })?
+                    .collect::<Result<Vec<_>>>()?;
+                let end = page.len() < 256;
+                for (id, path) in page {
+                    cursor = id;
+                    let path = Path::new(&path);
+                    if cancel.load(Ordering::Relaxed)
+                        || (path.starts_with(root) && !visit(root, path))
+                    {
+                        return Ok(true);
+                    }
+                }
+                if end {
+                    break;
+                }
+            }
+        }
+        Ok(true)
+    };
+    match read() {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(missing.into()),
+        Err(_) if cancel.load(Ordering::Relaxed) => Ok(()),
+        Err(_) => Err("Local index unavailable. Refresh the folder or choose Hybrid.".into()),
+    }
+}

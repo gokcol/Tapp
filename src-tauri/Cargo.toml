@@ -1,6 +1,6 @@
 [package]
 name = "myfind"
-version = "1.6.0"
+version = "1.7.0"
 edition = "2021"
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -18,7 +18,7 @@ imagesize = "0.13"
 cfb = "0.17"
 calamine = "0.40"
 html5ever = "0.40"
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled","hooks"] }
 rayon = "1.12"
 unicode-normalization = "0.1"
 unicode-segmentation = "1.12"

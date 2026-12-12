@@ -12,7 +12,10 @@ use std::sync::{
 use tauri::{Emitter, Manager};
 use tauri_plugin_opener::OpenerExt;
 #[derive(Default)]
-struct Jobs(Mutex<Option<Arc<AtomicBool>>>);
+struct Jobs {
+    current: Mutex<Option<(String, Arc<AtomicBool>)>>,
+    gate: Arc<Mutex<()>>,
+}
 #[derive(Clone, serde::Serialize)]
 struct SearchUpdate<'a> {
     id: &'a str,
@@ -43,9 +46,11 @@ fn open_item(app: tauri::AppHandle, path: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 #[tauri::command]
-fn cancel(jobs: tauri::State<Jobs>) {
-    if let Some(c) = jobs.0.lock().unwrap().as_ref() {
-        c.store(true, Ordering::Relaxed);
+fn cancel(jobs: tauri::State<Jobs>, id: Option<String>) {
+    if let Some((job, c)) = jobs.current.lock().unwrap().as_ref() {
+        if id.as_ref().is_none_or(|i| i == job) {
+            c.store(true, Ordering::Relaxed);
+        }
     }
 }
 #[tauri::command]
@@ -71,22 +76,30 @@ async fn search(
             .map(|d| d.join(matcher::content::local::FILE));
     }
     let flag = Arc::new(AtomicBool::new(false));
-    if let Some(old) = jobs.0.lock().unwrap().replace(flag.clone()) {
+    if let Some((_, old)) = jobs
+        .current
+        .lock()
+        .unwrap()
+        .replace((id.clone(), flag.clone()))
+    {
         old.store(true, Ordering::Relaxed);
     }
-    // Probing a sleeping drive or compiling a complex regex must not block
-    // the window. Register cancellation before these checks begin.
-    let (query, matcher) = tauri::async_runtime::spawn_blocking(move || {
-        search::validate(&query).map(|matcher| (query, matcher))
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    std::thread::spawn(move || {
+    // Acquire before loading a model or allocating reader pools. A superseded
+    // preview waiting here never allocates its own resources.
+    let gate = jobs.gate.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = gate.lock().unwrap_or_else(|poison| poison.into_inner());
+        if flag.load(Ordering::Relaxed) {
+            return Err("Search cancelled.".to_owned());
+        }
+        let matcher = search::validate(&query)?;
         search::run(query, matcher, flag, |event| {
             let _ = app.emit("search-update", SearchUpdate { id: &id, event });
         });
-    });
-    Ok(())
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn csv_text(out: &mut impl Write, value: &str) -> io::Result<()> {
@@ -141,13 +154,15 @@ fn main() {
             matcher::content::semantic::import_model,
             matcher::content::semantic::model_installed,
             maintenance::index_status,
+            maintenance::index_activity,
+            maintenance::pause_indexing,
             maintenance::manage_index,
             open_item
         ])
         .on_window_event(|w, e| {
             if matches!(e, tauri::WindowEvent::Destroyed) {
                 w.state::<maintenance::Service>().cancel();
-                if let Some(c) = w.state::<Jobs>().0.lock().unwrap().as_ref() {
+                if let Some((_, c)) = w.state::<Jobs>().current.lock().unwrap().as_ref() {
                     c.store(true, Ordering::Relaxed);
                 }
             }

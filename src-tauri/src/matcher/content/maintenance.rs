@@ -1,7 +1,11 @@
 //! A single cancellable, opt-in indexer. Watches run only while the app
 //! runs. Install watches before the first sweep to cover concurrent edits.
 use super::{
-    local::{self, Index},
+    local::{
+        self,
+        policy::{Exclusions, Policy},
+        Index,
+    },
     supported, Document,
 };
 use crate::search::{hidden_flag, package, system_tree, trash_dir};
@@ -15,7 +19,7 @@ use std::{
         Arc, Mutex,
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::Manager;
 
@@ -26,6 +30,11 @@ pub(crate) struct Progress {
     checked: usize,
     updated: usize,
     skipped: usize,
+    entries: u64,
+    ready: Vec<String>,
+    paused: bool,
+    waiting: bool,
+    files: usize,
     documents: u64,
     bytes: u64,
     error: String,
@@ -36,8 +45,50 @@ struct Worker {
     cancel: Arc<AtomicBool>,
     task: JoinHandle<()>,
 }
-#[derive(Default)]
+struct Schedule {
+    policy: Policy,
+    excludes: Exclusions,
+    activity: Arc<Mutex<Instant>>,
+}
+impl Schedule {
+    fn new(policy: Policy, activity: Arc<Mutex<Instant>>) -> Result<Self, String> {
+        let excludes = policy.exclusions()?;
+        Ok(Self {
+            policy,
+            excludes,
+            activity,
+        })
+    }
+    fn yield_until_idle(&self, index: &Index, stop: &AtomicBool, status: &Shared) {
+        let mut paused = false;
+        while !stop.load(Ordering::Relaxed)
+            && (status.lock().unwrap().paused
+                || (self.policy.idle
+                    && self.activity.lock().unwrap().elapsed() < Duration::from_secs(5)))
+        {
+            if !paused {
+                index.finish();
+                status.lock().unwrap().waiting = true;
+                paused = true;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        if paused {
+            status.lock().unwrap().waiting = false;
+        }
+    }
+}
+impl Default for Service {
+    fn default() -> Self {
+        Self {
+            worker: Mutex::new(None),
+            status: Shared::default(),
+            activity: Arc::new(Mutex::new(Instant::now())),
+        }
+    }
+}
 pub(crate) struct Service {
+    activity: Arc<Mutex<Instant>>,
     worker: Mutex<Option<Worker>>,
     status: Shared,
 }
@@ -55,7 +106,9 @@ impl Service {
         refresh: Vec<PathBuf>,
         forget: Vec<PathBuf>,
         clear: bool,
+        policy: Policy,
     ) -> Result<(), String> {
+        let schedule = Schedule::new(policy, self.activity.clone())?;
         let mut active = self.worker.lock().unwrap();
         if let Some(old) = active.take() {
             old.cancel.store(true, Ordering::Relaxed);
@@ -69,9 +122,12 @@ impl Service {
             return local::clear(&db);
         }
         if !forget.is_empty() && db.exists() {
-            Index::connect(&db, None)
-                .ok_or("Cannot open index.")?
-                .prune(&forget, true, &AtomicBool::new(false))
+            let index = Index::connect(&db, None, &schedule.policy).ok_or("Cannot open index.")?;
+            for root in &forget {
+                index.forget_root(root).map_err(|e| e.to_string())?;
+            }
+            index
+                .prune(&forget, true, &schedule.excludes, &AtomicBool::new(false))
                 .map_err(|e| e.to_string())?;
         }
         if watch.is_empty() && refresh.is_empty() {
@@ -81,7 +137,7 @@ impl Service {
         let stop = cancel.clone();
         status.lock().unwrap().running = true;
         let task = thread::spawn(move || {
-            let result = maintain(&db, watch, refresh, &stop, &status);
+            let result = maintain(&db, watch, refresh, &stop, &status, &schedule);
             let mut p = status.lock().unwrap();
             p.running = false;
             p.watching = 0;
@@ -106,10 +162,21 @@ fn database(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 pub(crate) async fn index_status(app: tauri::AppHandle) -> Result<Progress, String> {
     let db = database(&app)?;
     let mut p = app.state::<Service>().status.lock().unwrap().clone();
-    (p.documents, p.bytes) = tauri::async_runtime::spawn_blocking(move || local::stats(&db))
-        .await
-        .map_err(|e| e.to_string())?;
+    (p.documents, p.bytes, p.entries, p.ready) =
+        tauri::async_runtime::spawn_blocking(move || local::stats(&db))
+            .await
+            .map_err(|e| e.to_string())?;
     Ok(p)
+}
+
+#[tauri::command]
+pub(crate) fn pause_indexing(service: tauri::State<Service>, paused: bool) {
+    service.status.lock().unwrap().paused = paused;
+}
+
+#[tauri::command]
+pub(crate) fn index_activity(service: tauri::State<Service>) {
+    *service.activity.lock().unwrap() = Instant::now();
 }
 
 #[tauri::command]
@@ -118,6 +185,7 @@ pub(crate) async fn manage_index(
     watch: Vec<PathBuf>,
     refresh: Vec<PathBuf>,
     forget: Vec<PathBuf>,
+    policy: Option<Policy>,
 ) -> Result<(), String> {
     let db = database(&app)?;
     if watch.iter().chain(&refresh).chain(&forget).any(|r| {
@@ -128,8 +196,14 @@ pub(crate) async fn manage_index(
         return Err("Choose absolute folders.".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<Service>()
-            .change(db, watch, refresh, forget, false)
+        app.state::<Service>().change(
+            db,
+            watch,
+            refresh,
+            forget,
+            false,
+            policy.unwrap_or_default(),
+        )
     })
     .await
     .map_err(|e| e.to_string())?
@@ -140,7 +214,7 @@ pub(crate) async fn clear_document_index(app: tauri::AppHandle) -> Result<(), St
     let db = database(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         app.state::<Service>()
-            .change(db, vec![], vec![], vec![], true)
+            .change(db, vec![], vec![], vec![], true, Policy::default())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -231,20 +305,40 @@ fn sweep(
     changes: Option<HashSet<PathBuf>>,
     stop: &AtomicBool,
     status: &Shared,
+    schedule: &Schedule,
 ) -> Result<(), String> {
-    let index = Index::connect(db, None).ok_or("Cannot open the local index.")?;
+    let index = Index::connect(db, None, &schedule.policy).ok_or("Cannot open the local index.")?;
+    let error =
+        |e: rusqlite::Error| format!("Index update failed. {e}. Check storage and refresh.");
     if let Some(paths) = changes {
         for path in paths {
+            schedule.yield_until_idle(&index, stop, status);
             if stop.load(Ordering::Relaxed) {
                 break;
             }
-            if !supported(&path, false) {
-                continue;
+            let mut keep = false;
+            for root in roots.iter().filter(|r| path.starts_with(r)) {
+                let Some(scope) = index.scope(root).map_err(error)? else {
+                    continue;
+                };
+                if let Ok(meta) = path.symlink_metadata() {
+                    if meta.is_file()
+                        && !schedule.excludes.excludes(&path, false)
+                        && eligible(root, &path)
+                    {
+                        let depth = path.strip_prefix(root).unwrap().components().count();
+                        index.record(scope, &path, depth, &meta).map_err(error)?;
+                        keep = true;
+                        continue;
+                    }
+                }
+                index.remove_record(scope, &path).map_err(error)?;
             }
-            if roots.iter().any(|root| eligible(root, &path)) {
+            status.lock().unwrap().files += 1;
+            if keep && supported(&path, false) {
                 refresh_file(&index, &path, stop, status);
-            } else if roots.iter().any(|root| path.starts_with(root)) {
-                index.remove(&path).map_err(|e| e.to_string())?;
+            } else if !keep && roots.iter().any(|r| path.starts_with(r)) {
+                index.remove(&path).map_err(error)?;
             }
         }
     } else {
@@ -256,37 +350,77 @@ fn sweep(
                 status.lock().unwrap().error = "An index folder is unavailable.".into();
                 continue;
             }
-            let walk = walkdir::WalkDir::new(root)
-                .follow_links(false)
-                .follow_root_links(false)
-                .max_depth(1000)
-                .into_iter()
-                .filter_entry(|item| {
-                    if item.file_type().is_file() && !supported(item.path(), false) {
-                        return false;
-                    }
-                    item.metadata()
-                        .is_ok_and(|m| allowed(root, item.path(), &m))
-                });
-            for item in walk {
-                if stop.load(Ordering::Relaxed) {
-                    break;
-                }
-                match item {
-                    Ok(item) if item.file_type().is_file() => {
-                        refresh_file(&index, item.path(), stop, status)
-                    }
-                    Err(_) => status.lock().unwrap().skipped += 1,
-                    _ => (),
-                }
-            }
+            schedule.yield_until_idle(&index, stop, status);
             if stop.load(Ordering::Relaxed) {
                 break;
             }
+            let scope = index.begin_root(root).map_err(error)?;
+            let mut walk = walkdir::WalkDir::new(root)
+                .follow_links(false)
+                .follow_root_links(false)
+                .max_depth(1000)
+                .into_iter();
+            #[cfg(target_os = "linux")]
+            use std::os::unix::fs::MetadataExt;
+            #[cfg(target_os = "linux")]
+            let device = root.metadata().ok().map(|m| m.dev());
+            while let Some(item) = walk.next() {
+                schedule.yield_until_idle(&index, stop, status);
+                if stop.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                let Ok(item) = item else {
+                    status.lock().unwrap().skipped += 1;
+                    continue;
+                };
+                let path = item.path();
+                let dir = item.file_type().is_dir();
+                if schedule.excludes.excludes(path, dir)
+                    || path == db
+                    || (path.parent() == db.parent()
+                        && path
+                            .file_name()
+                            .is_some_and(|n| n.to_string_lossy().starts_with(local::FILE)))
+                {
+                    if dir {
+                        walk.skip_current_dir();
+                    }
+                    continue;
+                }
+                let Ok(meta) = item.metadata() else {
+                    status.lock().unwrap().skipped += 1;
+                    if dir {
+                        walk.skip_current_dir();
+                    }
+                    continue;
+                };
+                #[cfg(target_os = "linux")]
+                if dir && device.is_some_and(|dev| dev != meta.dev()) {
+                    walk.skip_current_dir();
+                    continue;
+                }
+                if !allowed(root, path, &meta) || path.to_str().is_none() {
+                    if dir {
+                        walk.skip_current_dir();
+                    }
+                    continue;
+                }
+                index
+                    .record(scope, path, item.depth(), &meta)
+                    .map_err(error)?;
+                status.lock().unwrap().files += 1;
+                if meta.is_file() && supported(path, false) {
+                    refresh_file(&index, path, stop, status);
+                    if index.failed.load(Ordering::Relaxed) {
+                        return Err("Index full or busy. Check storage and refresh.".into());
+                    }
+                }
+            }
             index.finish();
             index
-                .prune(std::slice::from_ref(root), false, stop)
-                .map_err(|e| e.to_string())?;
+                .prune(std::slice::from_ref(root), false, &schedule.excludes, stop)
+                .map_err(error)?;
+            index.complete_root(scope, stop).map_err(error)?;
         }
     }
     index.finish();
@@ -302,6 +436,7 @@ fn maintain(
     refresh: Vec<PathBuf>,
     stop: &AtomicBool,
     status: &Shared,
+    schedule: &Schedule,
 ) -> Result<(), String> {
     let (tx, rx) = sync_channel(128);
     let overflow = Arc::new(AtomicBool::new(false));
@@ -351,7 +486,7 @@ fn maintain(
         }
     }
     if !roots.is_empty() {
-        sweep(db, &roots, None, stop, status)?;
+        sweep(db, &roots, None, stop, status, schedule)?;
     }
     status.lock().unwrap().running = false;
     if status.lock().unwrap().watching == 0 {
@@ -380,10 +515,14 @@ fn maintain(
             if event.need_rescan() || event.paths.is_empty() {
                 full = true;
             }
+            let directory_event = matches!(
+                event.kind,
+                notify::EventKind::Remove(notify::event::RemoveKind::Folder)
+            );
             for path in event.paths {
-                if path.is_dir() || (!path.exists() && !supported(&path, false)) {
+                if directory_event || path.is_dir() {
                     full = true;
-                } else if supported(&path, false) {
+                } else {
                     changed.insert(path);
                 }
             }
@@ -392,7 +531,14 @@ fn maintain(
             continue;
         }
         status.lock().unwrap().running = true;
-        let result = sweep(db, &watch, (!full).then_some(changed), stop, status);
+        let result = sweep(
+            db,
+            &watch,
+            (!full).then_some(changed),
+            stop,
+            status,
+            schedule,
+        );
         let mut p = status.lock().unwrap();
         p.running = false;
         if let Err(e) = result {
@@ -400,6 +546,20 @@ fn maintain(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn build_fixture(db: &Path, roots: &[PathBuf], policy: Policy) {
+    let schedule = Schedule::new(policy, Service::default().activity).unwrap();
+    sweep(
+        db,
+        roots,
+        None,
+        &AtomicBool::new(false),
+        &Shared::default(),
+        &schedule,
+    )
+    .unwrap();
 }
 
 #[cfg(test)]
@@ -421,20 +581,60 @@ mod tests {
         }
         let stop = AtomicBool::new(false);
         let p = Shared::default();
-        sweep(&db, &roots, None, &stop, &p).unwrap();
+        let policy = Schedule::new(Policy::default(), Service::default().activity).unwrap();
+        sweep(&db, &roots, None, &stop, &p, &policy).unwrap();
         assert_eq!(local::stats(&db).0, 2);
         assert_eq!(p.lock().unwrap().updated, 2);
         fs::write(roots[0].join("a.txt"), "new words with new length").unwrap();
-        sweep(&db, &roots, None, &stop, &p).unwrap();
+        sweep(&db, &roots, None, &stop, &p, &policy).unwrap();
         assert_eq!(p.lock().unwrap().updated, 3);
         let service = Service::default();
         service
-            .change(db.clone(), vec![], vec![], vec![roots[0].clone()], false)
+            .change(
+                db.clone(),
+                vec![],
+                vec![],
+                vec![roots[0].clone()],
+                false,
+                Policy::default(),
+            )
             .unwrap();
         assert_eq!(local::stats(&db).0, 1);
         fs::remove_file(roots[1].join("a.txt")).unwrap();
-        sweep(&db, &roots[1..], None, &stop, &p).unwrap();
+        sweep(&db, &roots[1..], None, &stop, &p, &policy).unwrap();
         assert_eq!(local::stats(&db).0, 0);
+    }
+
+    #[test]
+    fn idle_wait_and_pause_release_cleanly_on_cancellation() {
+        let _guard = local::TEST_INDEX.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("work");
+        fs::create_dir(&root).unwrap();
+        let db = dir.path().join(local::FILE);
+        let service = Service::default();
+        let policy = Policy {
+            idle: true,
+            ..Policy::default()
+        };
+        service
+            .change(db.clone(), vec![], vec![root], vec![], false, policy)
+            .unwrap();
+        for _ in 0..50 {
+            if service.status.lock().unwrap().waiting {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(service.status.lock().unwrap().waiting);
+        service.status.lock().unwrap().paused = true;
+        *service.activity.lock().unwrap() = Instant::now() - Duration::from_secs(6);
+        thread::sleep(Duration::from_millis(200));
+        assert!(service.status.lock().unwrap().waiting);
+        service
+            .change(db.clone(), vec![], vec![], vec![], false, Policy::default())
+            .unwrap();
+        assert!(local::stats(&db).3.is_empty());
     }
 
     #[test]
@@ -449,7 +649,14 @@ mod tests {
         let db = dir.path().join(local::FILE);
         let service = Service::default();
         service
-            .change(db.clone(), vec![root.clone()], vec![], vec![], false)
+            .change(
+                db.clone(),
+                vec![root.clone()],
+                vec![],
+                vec![],
+                false,
+                Policy::default(),
+            )
             .unwrap();
         let wait = |pred: &dyn Fn() -> bool| {
             for _ in 0..120 {
@@ -470,6 +677,28 @@ mod tests {
         wait(&|| service.status.lock().unwrap().updated >= 3 && local::stats(&db).0 == 1);
         fs::remove_file(root.join("new.txt")).unwrap();
         wait(&|| local::stats(&db).0 == 0);
-        service.change(db, vec![], vec![], vec![], false).unwrap();
+        let binary = root.join("sample.bin");
+        fs::write(&binary, "data").unwrap();
+        wait(&|| local::stats(&db).2 == 2);
+        let renamed = root.join("renamed.bin");
+        fs::rename(&binary, &renamed).unwrap();
+        fs::write(&renamed, "more data").unwrap();
+        wait(&|| {
+            rusqlite::Connection::open(&db)
+                .unwrap()
+                .query_row(
+                    "SELECT size FROM files WHERE path=?",
+                    [renamed.to_string_lossy()],
+                    |r| r.get::<_, i64>(0),
+                )
+                .ok()
+                == Some(9)
+                && local::stats(&db).2 == 2
+        });
+        fs::remove_file(renamed).unwrap();
+        wait(&|| local::stats(&db).2 == 1);
+        service
+            .change(db, vec![], vec![], vec![], false, Policy::default())
+            .unwrap();
     }
 }

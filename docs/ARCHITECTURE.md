@@ -10,6 +10,14 @@ Natural-language packs map a small vocabulary to the same query rules. Custom fi
 
 The scanner tracks a stack of open directories when folder totals are enabled. Each file contributes its size before matching. Each directory contributes its total to its parent once when the scanner leaves it. This requires a Thorough scan. A result limit stops the active provider and prevents starting additional roots.
 
+## Local snapshots
+
+The optional Local provider shares the document database and its page budget. Each root has a generation, an entry count and a ready flag. A sweep updates path records in batches of at most 512, removes stale generations, then publishes the root. A stopped sweep leaves that root unavailable until refresh. File notifications update individual records. Directory changes and queue overflow trigger a new sweep. A single worker can pause between entries, releasing its transaction while waiting. Idle scheduling uses interaction timestamps from the app window only.
+
+Local searches require every selected root to be ready. Case folding, match logic and operator support determine which predicates are safe to pass to SQLite. A contentless FTS5 trigram table narrows eligible filename searches. A second table selects document candidates for literal text. Required semantic queries can start from cached documents. SQLite returns up to 256 candidate paths at a time, releasing the read lock before the ordinary matcher checks paths, visibility, metadata and text. A cancellation handler also interrupts long SQL work. Local never falls back to a full filesystem walk.
+
+A live preview runs only after a user edit and a configurable delay. It uses Local with a limit of at most 100 results. The client ignores messages for superseded job IDs. A backend mutex prevents overlapping previews from allocating simultaneous search pools or models. Enter uses the normal search mode and limit.
+
 ## Document index and search by meaning
 
 The opt-in SQLite FTS5 index reuses extracted text by file identity, metadata and OCR language. Filesystem checks still control which documents appear in a search. One maintenance worker registers native folder notifications before sweeping the selected roots. A bounded event queue coalesces changes over 600 ms. Overflow requests a full refresh. The worker runs only while the app is open, skips OCR and never modifies originals.
@@ -25,14 +33,19 @@ The optional multilingual pack uses a unigram tokenizer and 256-dimensional quan
 
 ### Repeating the measurements
 
-Run from the repository root with dependencies installed. Both benchmarks use synthetic data.
+Run from the repository root with dependencies installed. The benchmarks use synthetic data. The million-file run needs space for one million real temporary files and a database.
 
 ```sh
 cargo test --manifest-path src-tauri/Cargo.toml --locked --release benchmark_search -- --ignored --nocapture
+cargo test --manifest-path src-tauri/Cargo.toml --locked --release benchmark_catalog -- --ignored --nocapture
+TAPP_BENCH_FILES=1000000 cargo test --manifest-path src-tauri/Cargo.toml --locked --release benchmark_catalog -- --ignored --nocapture
+cargo test --manifest-path src-tauri/Cargo.toml --locked --release benchmark_local_index -- --ignored --nocapture
 node --expose-gc scripts/benchmark-results.mjs
 ```
 
-The Rust benchmark creates 50,000 temporary files in 200 folders, checks result counts and reports the median of five Thorough searches per case. It includes event serialization and excludes fixture creation, native indexes and the webview. The React benchmark sends 500 batches of 100 shuffled results over four seconds in jsdom. It verifies sorted samples and all exported paths. Heap growth is sampled during the run. Native rendering, disk I/O and IPC are excluded from the React measurement. Compare revisions on the same machine with the same filesystem, toolchain and settings.
+`benchmark_catalog` creates 1,000 empty files per folder, builds the snapshot with a 2 GiB budget and checks counts for four queries. It reports build duration, database size and the median of five release-mode searches. For peak resident memory on macOS, run `/usr/bin/time -l` on the compiled test executable with `benchmark_catalog --ignored --nocapture` to exclude the compiler. `benchmark_local_index` compares four paths through the same 300 synthetic PDFs.
+
+`benchmark_search` creates 50,000 temporary files in 200 folders, checks result counts and reports the median of five Thorough searches per case. It includes event serialization and excludes fixture creation, native indexes and the webview. The React benchmark sends 500 batches of 100 shuffled results over four seconds in jsdom. It verifies sorted samples and all exported paths. Heap growth is sampled during the run. Native rendering, disk I/O and IPC are excluded from the React measurement. Compare revisions on the same machine with the same filesystem, toolchain and settings.
 
 ## Release
 

@@ -181,10 +181,12 @@ impl ReadTask<'_> {
         }
         // Never turn a failed document read into a successful exclusion.
         let (file, actual) = Document::open(&self.path, &self.meta)?;
+        let index = index.filter(|_| !matcher.excluded_from_index(&self.path, false));
         let key = index.and_then(|i| local::stamp(&actual, &matcher.ocr).map(|s| (i, s)));
         let doc = match key.as_ref().map(|(i, s)| i.lookup(&self.path, s)) {
             Some(local::Lookup::Reject) => return Ok((None, false)),
             Some(local::Lookup::Found(doc)) => doc,
+            _ if matcher.cached_only => return Ok((None, false)),
             _ => {
                 let doc = std::panic::catch_unwind(|| {
                     Document::read(&file, &actual, &self.ext, &matcher.ocr, cancel)
@@ -262,7 +264,7 @@ impl<'a> DocumentScan<'a> {
         let workers = if matcher.has_content() {
             std::thread::available_parallelism()
                 .map_or(2, usize::from)
-                .min(4)
+                .min(q.policy.workers)
                 .min(limit)
         } else {
             1
@@ -303,7 +305,14 @@ impl<'a> DocumentScan<'a> {
                 .as_ref()
                 .is_none_or(|i| i.failed.load(Ordering::Relaxed))
         {
-            warnings.push("Local index unavailable or full. Used direct reads.".into());
+            warnings.push(
+                if self.matcher.cached_only {
+                    "Index busy. Some documents may be missing."
+                } else {
+                    "Local index unavailable or full. Used direct reads."
+                }
+                .into(),
+            );
         }
         self.index
             .as_ref()

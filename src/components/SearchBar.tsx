@@ -8,7 +8,7 @@ import { contentFormats, type CustomFilter, type SearchScope, searchScopes } fro
 
 type Props = {
   text: string;
-  setText: (value: string) => void;
+  setText: (value: string, composing?: boolean) => void;
   scope: SearchScope;
   setScope: (value: SearchScope) => void;
   contentSearch: boolean;
@@ -43,7 +43,8 @@ type Props = {
 
 const modes = [
   ['hybrid', 'Hybrid', 'Index and scan'],
-  ['fast', 'Fast', 'Index only'],
+  ['local', 'Local', 'Local index only'],
+  ['fast', 'Fast', 'System index only'],
   ['thorough', 'Thorough', 'Scan folders'],
 ];
 
@@ -70,7 +71,7 @@ export function SearchBar({
 }: Props) {
   const currentMode = modes.find(([key]) => key === mode)!;
   const scopeDescription = React.useId();
-  const modeHelp = contentSearch && folderSizes ? 'Folder totals require Thorough mode.'
+  const modeHelp = mode === 'local' ? 'Use a local snapshot built in Index & OCR. Choose Hybrid for unindexed files.' : contentSearch && folderSizes ? 'Folder totals require Thorough mode.'
     : contentSearch ? 'Hybrid prioritizes system index hits during a full content scan. Thorough skips the system index.'
     : folderSizes ? 'Turn off Calculate folder sizes in Search options to change mode.' : currentMode[2];
   const modeTitle = 'Search mode · ' + currentMode[1] + ' · ' + modeHelp;
@@ -91,7 +92,8 @@ export function SearchBar({
       </label>
       <span hidden id={scopeDescription}>{scopeHelp[scope]}</span>
       <input ref={inputRef} autoFocus value={text} spellCheck={false} autoComplete="off"
-        onChange={e => setText(e.target.value)}
+        onChange={e => setText(e.target.value, (e.nativeEvent as InputEvent).isComposing)}
+        onCompositionEnd={e => setText(e.currentTarget.value)}
         onKeyDown={e => {
           if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); onStart(); }
           else onFocusResults(e);
@@ -140,7 +142,7 @@ export function SearchBar({
         <label className="choice mode" title={modeTitle}>
           <Layers /><span className="toolbar-label">{currentMode[1]}</span><ChevronDown />
           <select aria-label="Search mode" disabled={folderSizes} value={mode} onChange={e => setMode(e.target.value)}>
-            {modes.map(([key, title, detail]) => <option key={key} value={key} disabled={contentSearch && key === 'fast'}>{title} · {detail}</option>)}
+            {modes.map(([key, title, detail]) => <option key={key} value={key} disabled={(contentSearch && key === 'fast') || (key === 'local' && !indexed)}>{title} · {detail}</option>)}
           </select>
         </label>
         <button className="document-options" data-active={indexed || ocr}

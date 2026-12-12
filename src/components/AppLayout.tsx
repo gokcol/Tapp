@@ -19,6 +19,7 @@ import { isContentField, type CustomFilter } from '../filterRules';
 import { readFolders, uniqueFolders, pathKey, containingFolder, FOLDER_LIMIT } from '../locations.mjs';
 import { emptyView, exportRows, updateView } from '../resultView';
 import { APPEARANCE_KEY, Appearance, displayAppearance, readAppearance } from '../appearance';
+import { PERFORMANCE_KEY, readPerformance, resourceOptions } from '../performance';
 import { AppearanceDialog } from './AppearanceDialog';
 
 type PendingResults = {
@@ -36,6 +37,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   const [recent, setRecent] = useState<string[]>(() => readFolders('myfind-recent'));
   const [view, dispatch] = React.useReducer(updateView, emptyView);
   const { rows, visible: filteredRows, filter, sort, ascending } = view;
+  const [performance, setPerformance] = useState(readPerformance);
   const [appearance, setAppearance] = useState(readAppearance);
   const [showDetails, setShowDetails] = useState(true);
   const [showSidebar, setShowSidebar] = useState(() => localStorage.getItem('myfind-sidebar') === 'true');
@@ -57,7 +59,10 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   const focusFirst = useRef<() => void>(null);
   const pending = useRef<PendingResults | null>(null);
   const jobRef = useRef('');
-  const jobRefOptions = useRef({ mode: '', result_limit: 50000, calculate_folder_sizes: false });
+  const liveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [editRevision, recordEdit] = React.useReducer((n: number) => n + 1, 0);
+  const typed = useRef<string | null>(null);
+  const jobRefOptions = useRef({ live: false, mode: '', result_limit: 50000, calculate_folder_sizes: false });
   const persist = React.useCallback((key: string, value: unknown) => {
     try { localStorage.setItem(key, JSON.stringify(value)); }
     catch { setStatus('Your changes work for this session, but could not be saved.'); }
@@ -75,9 +80,11 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   const [watching, setWatching] = useState<string[]>(() => readFolders('tapp-watch-folders', Infinity).filter((p: string) => indexFolders.includes(p)));
   const [ocrLanguage, setOcrLanguage] = useState('');
   const indexed = roots.length > 0 && roots.every(p => indexFolders.includes(p));
-  const contentOptions = draft.contentSearch ? {
-    ...(indexed && { local_index: true }), ...(ocrLanguage && { ocr_language: ocrLanguage }),
-  } : {};
+  const contentOptions = {
+    ...resourceOptions(performance),
+    ...(indexed && (draft.contentSearch || draft.mode === 'local') && { local_index: true }),
+    ...(draft.contentSearch && ocrLanguage && { ocr_language: ocrLanguage }),
+  };
   const query = { ...draft.query, ...contentOptions };
   function changeIndex(folders: string[]) {
     setIndexFolders(folders);
@@ -87,8 +94,25 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
     setWatching(next);
     persist('tapp-watch-folders', next);
   }
-  const manage = (watch: string[], refresh: string[] = [], forget: string[] = []) =>
-    invoke<void>('manage_index', { watch, refresh, forget });
+  const manage = (watch: string[], refresh: string[] = [], forget: string[] = [], options = performance) =>
+    invoke<void>('manage_index', { watch, refresh, forget, ...resourceOptions(options) });
+  useEffect(() => {
+    if (!performance.idle) return;
+    let last = 0;
+    function activity() {
+      if (Date.now() - last < 500) return;
+      last = Date.now();
+      invoke('index_activity').catch(() => {});
+    }
+    window.addEventListener('keydown', activity);
+    window.addEventListener('pointerdown', activity);
+    window.addEventListener('wheel', activity);
+    return () => {
+      window.removeEventListener('keydown', activity);
+      window.removeEventListener('pointerdown', activity);
+      window.removeEventListener('wheel', activity);
+    };
+  }, [performance.idle]);
   useEffect(() => {
     if (watching.length) manage(watching).catch(e => setStatus(String(e)));
   }, []);
@@ -138,11 +162,13 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
         pending.current = null;
         setPhase(e.cancelled ? 'stopped' : 'finished');
         setStatus(
-          `${e.cancelled ? 'Stopped' : 'Finished'} · ${e.count.toLocaleString()} ${e.count === 1 ? 'match' : 'matches'} · ${e.seconds.toFixed(1)}s` +
+          `${e.cancelled ? 'Stopped' : jobRefOptions.current.live ? 'Preview' : 'Finished'} · ${e.count.toLocaleString()} ${e.count === 1 ? 'match' : 'matches'} · ${e.seconds.toFixed(1)}s` +
           (e.reused ? ' · ' + e.reused.toLocaleString() + ' reused' : '') +
           (e.skipped ? ` · ${e.skipped} inaccessible ${e.skipped === 1 ? 'entry' : 'entries'}` : '') +
           (e.limited ? ' · ' + jobRefOptions.current.result_limit.toLocaleString() + ' result limit reached' : '') +
           (e.warnings.length ? ' · ' + e.warnings.join(' ') : '') +
+          (jobRefOptions.current.live ? ' · Local preview · Enter for full search' :
+            jobRefOptions.current.mode === 'local' ? ' · Local snapshot only' : '') +
           (jobRefOptions.current.mode === 'fast' ? ' · Indexed coverage only' : '')
         );
       }
@@ -153,7 +179,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   }, [discardPending]);
 
   const stopSearch = async () => {
-    try { await invoke('cancel'); } catch (e) { setStatus(String(e)); }
+    try { await invoke('cancel', { id: jobRef.current }); } catch (e) { setStatus(String(e)); }
   };
 
   useEffect(() => {
@@ -244,13 +270,18 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
     else applyFilter(item, false);
   }
 
-  const startSearch = async () => {
-    if (busy || pending.current || !ready || !checkCriteria()) return;
-    const request = { ...draft.forRun(), ...contentOptions };
+  const runSearch = async (live: boolean) => {
+    clearTimeout(liveTimer.current);
+    if (((busy || pending.current) && !jobRefOptions.current.live) || !ready) return;
+    if (live && (!indexed || !query.rules.length || query.rules.some(r => !r.value.trim()) ||
+        query.hidden || query.packages || query.include_trash || query.calculate_folder_sizes)) return;
+    if (!live && !checkCriteria()) return;
+    const full = { ...draft.forRun(), ...contentOptions };
+    const request = live ? { ...full, mode: 'local', local_index: true, result_limit: Math.min(100, full.result_limit) } : full;
     clearResults(request.rules.some(r => r.op === 'semantic'));
-    setLastQuery(JSON.stringify(request));
+    setLastQuery(JSON.stringify(full));
     setPhase('running');
-    jobRefOptions.current = request;
+    jobRefOptions.current = { ...request, live };
     const id = crypto.randomUUID();
     jobRef.current = id;
     pending.current = { rows: [], published: false, scanned: 0, source: '' };
@@ -258,7 +289,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
 
     try {
       await invoke('search', { id, query: request });
-      if (jobRef.current === id) rememberFolders(roots);
+      if (!live && jobRef.current === id) rememberFolders(roots);
     } catch (e) {
       if (jobRef.current !== id || !pending.current) return;
       clearResults();
@@ -267,6 +298,32 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
       setPhase('failed');
     }
   };
+
+  const startSearch = () => runSearch(false);
+  const editQuery = (value: string, composing = false) => {
+    typed.current = composing ? null : value;
+    if (!composing && performance.live) recordEdit();
+    clearTimeout(liveTimer.current);
+    if (jobRefOptions.current.live) {
+      if (pending.current) void stopSearch();
+      jobRef.current = '';
+      jobRefOptions.current.live = false;
+      clearResults();
+      setLastQuery('');
+      setPhase('idle');
+      setStatus('Ready to search');
+    }
+    draft.setText(value);
+  };
+  // Only user typing can schedule a preview. Restoring a saved search,
+  // changing folders, clicking Search or opening a dialog cancels the timer.
+  useEffect(() => {
+    if (typed.current !== draft.text) return;
+    typed.current = null;
+    if (!performance.live || !indexed || busy || dialog || !ready || draft.text.trim().length < 3) return;
+    liveTimer.current = setTimeout(() => { void runSearch(true); }, performance.live);
+    return () => clearTimeout(liveTimer.current);
+  }, [editRevision, draft.text, fingerprint, indexed, performance.live, busy, dialog, ready]);
 
   const rememberFolders = React.useCallback((paths: string[]) => {
     const next = uniqueFolders([...paths, ...recent], FOLDER_LIMIT);
@@ -365,10 +422,10 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
           workspace={<WorkspaceBar sidebar={sidebar} controls={controls} library={library} busy={busy} onNew={newSearch}
             onSave={() => { if (checkCriteria()) setDialog('search'); }}
             onAppearance={() => setDialog({ type: 'appearance', value: appearance, sidebar: showSidebar })} />}
-          text={draft.text} setText={draft.setText} inputRef={inputRef} onFocusResults={focusResults}
+          text={draft.text} setText={editQuery} inputRef={inputRef} onFocusResults={focusResults}
           scope={draft.scope} setScope={draft.setScope} contentSearch={draft.contentSearch}
           mode={draft.mode} setMode={draft.setMode} language={draft.language} setLanguage={draft.setLanguage}
-          ready={ready} busy={busy} onStart={startSearch} onStop={stopSearch}
+          ready={ready} busy={busy && !jobRefOptions.current.live} onStart={startSearch} onStop={stopSearch}
           folderSizes={draft.editor.folderSizes}
           languages={draft.languages} onImportPack={draft.importPack}
           advanced={advanced} ruleCount={query.rules.length} onToggleRules={() => setAdvanced(!advanced)}
@@ -428,22 +485,32 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
         </footer>
       </main>
 
-      {dialog === 'documents' && <DocumentSettings roots={roots} indexed={indexed} language={ocrLanguage}
+      {dialog === 'documents' && <DocumentSettings settings={performance} roots={roots} indexed={indexed} language={ocrLanguage}
         folders={indexFolders} watching={watching}
         onClear={() => { changeIndex([]); rememberWatches([]); }} onClose={() => setDialog(null)}
         onManage={async (action, path) => {
-          const next = action === 'refresh' ? watching : watching.filter(p => p !== path);
-          await manage(next, action === 'refresh' ? [path] : [], action === 'forget' ? [path] : []);
+          const update = action === 'refresh' || action === 'rebuild';
+          const next = update ? watching : watching.filter(p => p !== path);
+          await manage(next, update ? [path] : [], action === 'forget' || action === 'rebuild' ? [path] : []);
           rememberWatches(next);
           if (action === 'forget') changeIndex(indexFolders.filter(p => p !== path));
         }}
-        onApply={async (index, auto, lang) => {
+        onApply={async (index, auto, lang, options) => {
           const next = index && auto ? Array.from(new Set([...watching, ...roots])) : watching.filter(p => !roots.includes(p));
-          if (next.length !== watching.length) {
-            await manage(next);
+          const folders = index === indexed ? indexFolders : index
+            ? Array.from(new Set([...indexFolders, ...roots])) : indexFolders.filter(p => !roots.includes(p));
+          const excluded = options.patterns !== performance.patterns || options.folders !== performance.folders;
+          const refresh = folders.filter(p => !next.includes(p) && (excluded || !indexFolders.includes(p)));
+          const policyChanged = JSON.stringify(resourceOptions(options)) !== JSON.stringify(resourceOptions(performance));
+          if (refresh.length || next.length !== watching.length || (next.length && policyChanged)) {
+            await manage(next, refresh, [], options);
             rememberWatches(next);
           }
-          if (index !== indexed) changeIndex(index ? Array.from(new Set([...indexFolders, ...roots])) : indexFolders.filter(p => !roots.includes(p)));
+          if (index !== indexed) changeIndex(folders);
+          if (performance !== options) {
+            setPerformance(options);
+            persist(PERFORMANCE_KEY, options);
+          }
           setOcrLanguage(lang);
           setDialog(null);
           inputRef.current?.focus();

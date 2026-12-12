@@ -11,6 +11,8 @@ pub mod content;
 #[derive(Debug)]
 pub struct Matcher {
     any: bool,
+    exclusions: content::local::policy::Exclusions,
+    cached_only: bool,
     ocr: String,
     fold: Fold,
     path_rules: Vec<Condition>,
@@ -27,6 +29,8 @@ impl Matcher {
         };
         let mut matcher = Self {
             any: q.any,
+            exclusions: q.policy.exclusions()?,
+            cached_only: q.mode == "local",
             ocr: q.ocr_language.clone(),
             fold,
             path_rules: Vec::new(),
@@ -74,6 +78,9 @@ impl Matcher {
             || self.test(&self.path_rules, &Candidate::Path(path))
     }
 
+    pub fn excluded_from_index(&self, path: &Path, dir: bool) -> bool {
+        self.exclusions.excludes(path, dir)
+    }
     pub fn has_content(&self) -> bool {
         !self.content_rules.is_empty()
     }
@@ -524,6 +531,7 @@ mod tests {
         Query {
             roots: vec![],
             local_index: false,
+            policy: Default::default(),
             index_file: None,
             ocr_language: String::new(),
             rules: vec![Rule {

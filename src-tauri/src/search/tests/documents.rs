@@ -521,7 +521,15 @@ fn benchmark_local_index() {
     }
     let mut q = request(&root, "annual budget");
     q.index_file = Some(dir.path().join("db"));
-    for (scenario, iterations) in [("direct", 5), ("build", 1), ("repeated", 5)] {
+    for (scenario, iterations) in [("direct", 5), ("build", 1), ("repeated", 5), ("local", 5)] {
+        if scenario == "local" {
+            crate::matcher::content::maintenance::build_fixture(
+                q.index_file.as_ref().unwrap(),
+                std::slice::from_ref(&root),
+                q.policy.clone(),
+            );
+            q.mode = "local".into();
+        }
         q.local_index = scenario != "direct";
         let mut times = vec![];
         for _ in 0..iterations {
@@ -531,7 +539,11 @@ fn benchmark_local_index() {
             assert_eq!(rows.len(), 30, "{done}");
             assert_eq!(
                 done["reused"],
-                if scenario == "repeated" { 300 } else { 0 },
+                match scenario {
+                    "repeated" => 300,
+                    "local" => 30,
+                    _ => 0,
+                },
                 "{done}"
             );
             assert_eq!(done["warnings"], serde_json::json!([]));
@@ -618,6 +630,26 @@ fn semantic_scan_reuses_vectors_and_refreshes_edited_text() {
             .unwrap();
         assert_eq!(vectors, 300);
     }
+    crate::matcher::content::maintenance::build_fixture(
+        &db,
+        std::slice::from_ref(&root),
+        q.policy.clone(),
+    );
+    let mut snapshot = q.clone();
+    snapshot.mode = "local".into();
+    let mut times = Vec::new();
+    for _ in 0..5 {
+        let start = Instant::now();
+        let (rows, done) = collect(snapshot.clone());
+        times.push(start.elapsed());
+        assert_eq!(rows.len(), 30);
+        assert_eq!(done["reused"], 300);
+    }
+    times.sort();
+    eprintln!(
+        "300 documents, 30 semantic matches · local median {:?}",
+        times[2]
+    );
     fs::write(root.join("0.txt"), "How to prune fruit trees in winter").unwrap();
     assert_eq!(collect(q.clone()).0.len(), 29);
     q.rules.push(rule("content", "not_contains", "otel"));

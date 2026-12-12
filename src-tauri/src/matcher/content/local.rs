@@ -1,5 +1,7 @@
 //! Opt-in local content index. The walk remains authoritative for visibility,
 //! file identity, access rights and rule evaluation.
+pub(crate) mod catalog;
+pub(crate) mod policy;
 use super::{Document, Fold};
 use crate::search::Query;
 use rusqlite::{params, Connection, OptionalExtension, Result};
@@ -101,7 +103,11 @@ fn required(q: &Query) -> Option<String> {
     if value.field == "name_or_content" && q.rules.len() != 1 {
         return None;
     }
-    normalized().with_text(&value.value, false, |s| {
+    grams(&value.value)
+}
+
+fn grams(value: &str) -> Option<String> {
+    normalized().with_text(value, false, |s| {
         s.split(|c: char| !c.is_ascii_alphanumeric())
             .filter(|s| s.len() >= 3)
             .max_by_key(|s| s.len())
@@ -121,10 +127,18 @@ fn required(q: &Query) -> Option<String> {
 
 impl Index {
     pub(super) fn open(path: &Path, q: &Query) -> Option<Self> {
-        Self::connect(path, required(q))
+        Self::connect(
+            path,
+            if q.mode == "local" { None } else { required(q) },
+            &q.policy,
+        )
     }
 
-    pub(super) fn connect(path: &Path, word: Option<String>) -> Option<Self> {
+    pub(super) fn connect(
+        path: &Path,
+        word: Option<String>,
+        policy: &policy::Policy,
+    ) -> Option<Self> {
         let guard = ACTIVE.try_read().ok()?;
         let dir = path.parent()?;
         std::fs::create_dir_all(dir).ok()?;
@@ -148,9 +162,9 @@ impl Index {
         )
         .ok()?;
         db.busy_timeout(Duration::from_millis(80)).ok()?;
-        db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA temp_store=MEMORY;
+        policy.configure(&db).ok()?;
+        db.execute_batch("PRAGMA journal_mode=DELETE;
             PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;
-            PRAGMA max_page_count=131072;
             CREATE TABLE IF NOT EXISTS documents(
                 id INTEGER PRIMARY KEY AUTOINCREMENT, path BLOB UNIQUE, stamp TEXT, body TEXT, locations BLOB
             );
@@ -164,6 +178,7 @@ impl Index {
             CREATE TRIGGER IF NOT EXISTS forget AFTER DELETE ON documents BEGIN
                 DELETE FROM terms WHERE rowid=old.id;
             END;").ok()?;
+        db.execute_batch(catalog::SCHEMA).ok()?;
         let candidates = word.and_then(|word| {
             let last = db
                 .query_row("SELECT coalesce(max(id),0) FROM documents", [], |r| {
@@ -321,6 +336,7 @@ impl Index {
         &self,
         roots: &[std::path::PathBuf],
         all: bool,
+        excludes: &policy::Exclusions,
         cancel: &AtomicBool,
     ) -> Result<()> {
         let mut id = 0i64;
@@ -354,7 +370,9 @@ impl Index {
                     Err(_) => continue,
                 };
                 if roots.iter().any(|r| path.starts_with(r))
-                    && (all || !path.symlink_metadata().is_ok_and(|m| m.is_file()))
+                    && (all
+                        || excludes.excludes(&path, false)
+                        || !path.symlink_metadata().is_ok_and(|m| m.is_file()))
                 {
                     self.remove(&path)?;
                 }
@@ -364,22 +382,35 @@ impl Index {
     }
 }
 
-pub(super) fn stats(path: &Path) -> (u64, u64) {
+pub(crate) fn stats(path: &Path) -> (u64, u64, u64, Vec<String>) {
     let Ok(meta) = path.symlink_metadata() else {
-        return (0, 0);
+        return (0, 0, 0, Vec::new());
     };
     if !meta.is_file() {
-        return (0, 0);
+        return (0, 0, 0, Vec::new());
     }
-    let count = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .and_then(|db| {
-            db.busy_timeout(Duration::from_millis(50))?;
-            db.query_row("SELECT count(*) FROM documents", [], |r| {
-                r.get::<_, i64>(0).map(|n| n as u64)
+    let (documents, entries, ready) =
+        Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .and_then(|db| {
+                db.busy_timeout(Duration::from_millis(50))?;
+                let docs = db
+                    .query_row("SELECT count(*) FROM documents", [], |r| r.get::<_, i64>(0))?
+                    as u64;
+                let mut ready = Vec::new();
+                let mut entries = 0u64;
+                if let Ok(mut stmt) = db.prepare("SELECT root,entries FROM scopes WHERE ready=1") {
+                    for row in
+                        stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+                    {
+                        let (root, n) = row?;
+                        ready.push(root);
+                        entries += n as u64;
+                    }
+                }
+                Ok((docs, entries, ready))
             })
-        })
-        .unwrap_or_default();
-    (count, meta.len())
+            .unwrap_or_default();
+    (documents, meta.len(), entries, ready)
 }
 
 impl Index {

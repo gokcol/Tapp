@@ -447,3 +447,11 @@ dialog p { overflow-wrap: anywhere; color: var(--muted); font-size: calc(1rem - 
 .managed-path span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .managed-path small { display: block; color: var(--muted); }
 .managed-path button { padding: 5px; }
+
+.index-options { margin: 10px 0 4px; padding: 9px 11px; background: var(--panel); border-radius: 9px; }
+.index-options summary { cursor: pointer; font-weight: 600; color: var(--accent-text); }
+.document-settings :is(.index-options label, .live-setting) { justify-content: space-between; margin-top: 10px; font-weight: 500; }
+.index-options input[type=text] { width: 48%; border: 1px solid var(--line); padding: 6px; background: var(--bg); border-radius: 6px; }
+.document-settings .managed-path > span { min-width: 0; }
+.document-settings .managed-path small { overflow: hidden; text-overflow: ellipsis; }
+.document-settings .dialog-actions { z-index: 1; }

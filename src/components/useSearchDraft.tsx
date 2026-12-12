@@ -225,7 +225,7 @@ export function useSearchDraft(
       setManual(search.rules);
       opts.language = defaults.language;
     }
-    if (!['hybrid', 'fast', 'thorough'].includes(opts.mode)) opts.mode = defaults.mode;
+    if (!['hybrid', 'fast', 'thorough', 'local'].includes(opts.mode)) opts.mode = defaults.mode;
     setOptions(opts);
     setAdvanced(false);
   }

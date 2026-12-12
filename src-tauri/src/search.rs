@@ -30,6 +30,8 @@ pub struct Rule {
 pub struct Query {
     #[serde(default)]
     pub local_index: bool,
+    #[serde(default)]
+    pub policy: crate::matcher::content::local::policy::Policy,
     #[serde(skip)]
     pub index_file: Option<PathBuf>,
     #[serde(default)]
@@ -81,11 +83,14 @@ pub fn validate(q: &Query) -> Result<Matcher, String> {
     if q.roots.is_empty() {
         return Err("Choose at least one folder".into());
     }
-    if !["hybrid", "fast", "thorough"].contains(&q.mode.as_str()) {
+    if !["hybrid", "fast", "thorough", "local"].contains(&q.mode.as_str()) {
         return Err("Invalid search mode".into());
     }
     for r in &q.roots {
-        if !Path::new(r).is_absolute() || !Path::new(r).is_dir() {
+        if !Path::new(r).is_absolute()
+            || !Path::new(r).is_dir()
+            || (q.mode == "local" && Path::new(r).is_symlink())
+        {
             return Err(format!("Folder is not available: {r}"));
         }
     }
@@ -99,6 +104,12 @@ pub fn validate(q: &Query) -> Result<Matcher, String> {
     }
     if !q.ocr_language.is_empty() && !crate::matcher::content::ocr::valid(&q.ocr_language) {
         return Err("Invalid OCR language.".into());
+    }
+    if q.mode == "local" && (!q.local_index || q.hidden || q.packages || q.include_trash) {
+        return Err("Local mode requires indexed folders and visible files. Choose Hybrid for broader coverage.".into());
+    }
+    if q.mode == "local" {
+        crate::matcher::content::local::catalog::check_ready(q)?;
     }
     let matcher = Matcher::compile(q)?;
     if matcher.has_content() && q.mode == "fast" {
@@ -612,7 +623,47 @@ pub fn run(
             count < q.result_limit
         };
         let mut more = true;
-        if q.mode != "thorough" && !matcher.has_content() {
+        if q.mode == "local" {
+            let mut documents = DocumentScan::new(&matcher, &cancel, overlaps, &q);
+            let mut visible = HashMap::new();
+            let mut previous = None::<PathBuf>;
+            let mut emit_local = |row, _source: &'static str| visit(row, "local index");
+            let result = crate::matcher::content::local::catalog::read(&q, &cancel, |root, p| {
+                if previous.as_deref() != Some(root) {
+                    visible.clear();
+                    previous = Some(root.to_owned());
+                }
+                if !matcher.could_match_path(p)
+                    || p.strip_prefix(root).map_or(true, |rel| {
+                        rel.components()
+                            .any(|c| c == std::path::Component::ParentDir)
+                    })
+                    || system_tree(root, p)
+                    || (p != root && !visible_parents(p, root, &q, &mut visible))
+                {
+                    return emit_local(None, "local index");
+                }
+                let Ok(meta) = p.symlink_metadata() else {
+                    return emit_local(None, "local index");
+                };
+                if meta.is_symlink()
+                    || (p != root && excluded(p, &meta, &q))
+                    || matcher.excluded_from_index(p, meta.is_dir())
+                {
+                    return emit_local(None, "local index");
+                }
+                documents.visit(p, &meta, None, true, &mut emit_local)
+            });
+            if let Err(e) = result {
+                warnings.push(e);
+            }
+            if !cancel.load(Ordering::Relaxed) {
+                documents.flush(&mut emit_local);
+            }
+            reused = documents.finish(&mut warnings);
+            warnings.extend(documents.warnings());
+        }
+        if !matches!(q.mode.as_str(), "thorough" | "local") && !matcher.has_content() {
             for root in &q.roots {
                 if !more || cancel.load(Ordering::Relaxed) {
                     break;
@@ -628,7 +679,7 @@ pub fn run(
                 }
             }
         }
-        if q.mode != "fast" && more {
+        if !matches!(q.mode.as_str(), "fast" | "local") && more {
             let mut documents = DocumentScan::new(&matcher, &cancel, overlaps, &q);
             for root in &q.roots {
                 if !scan(
@@ -666,12 +717,14 @@ pub fn run(
 }
 #[cfg(test)]
 mod tests {
+    mod catalog;
     mod documents;
     use super::*;
     fn query(root: String) -> Query {
         Query {
             roots: vec![root],
             local_index: false,
+            policy: Default::default(),
             index_file: None,
             ocr_language: String::new(),
             rules: vec![],

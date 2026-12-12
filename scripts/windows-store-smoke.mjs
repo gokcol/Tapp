@@ -145,8 +145,14 @@ try {
   const indexToggle = page.getByRole('checkbox', { name: 'Local index' });
   assert.equal(await indexToggle.isChecked(), false);
   await indexToggle.check();
+  await page.getByRole('combobox', {name:'Search as you type'}).selectOption('400');
   await page.getByRole('dialog').getByRole('button', { name:'Apply', exact:true }).click();
+  await page.waitForFunction(async root => {
+    const s = await window.__TAURI_INTERNALS__.invoke('index_status');
+    return s.ready.includes(root) && !s.running;
+  }, fixture);
   await query.fill(phrase);
+  await status.filter({hasText:/Preview · 1 match\b/}).waitFor();
   assert.equal(await page.getByRole('combobox', {name:'Search mode'}).inputValue(), 'hybrid');
   await query.press('Enter');
   await status.filter({hasText:/Finished · 1 match\b/}).waitFor();
@@ -164,11 +170,15 @@ try {
   await query.press('Enter');
   await status.filter({hasText:/Finished · 1 match.*[1-9]\d* reused/}).waitFor();
   assert.equal(await highlight.textContent(), 'opening scene');
+  await page.getByRole('combobox', {name:'Search mode'}).selectOption('local');
+  await query.press('Enter');
+  await status.filter({hasText:/Finished · 1 match.*Local snapshot only/}).waitFor();
+  assert.equal(await highlight.textContent(), 'opening scene');
   await indexSettings.click();
   await page.getByRole('button', {name: 'Clear entire index'}).click();
   await page.getByRole('button', {name: 'Confirm deletion for all folders'}).click();
   await page.getByText('Index cleared for all folders.', {exact:true}).waitFor();
-  await writeFile(join(output, 'native-smoke.json'), JSON.stringify({packagedActivation:true,metadataSearch:true,naturalLanguageRules:true,unicodeFileNames:true,csvFormulaEscaping:true,favorites:true,recentFolders:true,resultFilter:true,compactRows:true,openFolder:true,indexStatus,workspaceAndSidebar:true,appearanceRoundTrip:true,contentSearch:true,highlightedExcerpt:true,localIndexReuseAndClear:true},null,2));
+  await writeFile(join(output, 'native-smoke.json'), JSON.stringify({packagedActivation:true,metadataSearch:true,naturalLanguageRules:true,unicodeFileNames:true,csvFormulaEscaping:true,favorites:true,recentFolders:true,resultFilter:true,compactRows:true,openFolder:true,indexStatus,workspaceAndSidebar:true,appearanceRoundTrip:true,contentSearch:true,highlightedExcerpt:true,localIndexReuseAndClear:true,livePreview:true,localSnapshot:true},null,2));
 } catch (error) {
   if (page) {
     await page.screenshot({path:join(output, 'failure.png')}).catch(()=>{});
