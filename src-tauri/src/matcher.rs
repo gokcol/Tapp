@@ -35,9 +35,13 @@ impl Matcher {
         };
         for rule in &q.rules {
             if matches!(rule.field.as_str(), "content" | "name_or_content") {
-                matcher
-                    .content_rules
-                    .push(content::ContentRule::compile(rule, &matcher.fold)?);
+                let compiled = content::ContentRule::compile(
+                    rule,
+                    &matcher.fold,
+                    q.index_file.as_deref().and_then(Path::parent),
+                    &matcher.content_rules,
+                )?;
+                matcher.content_rules.push(compiled);
                 continue;
             }
             let condition = Condition::compile(rule, &matcher.fold)?;

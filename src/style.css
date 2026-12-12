@@ -441,3 +441,20 @@ dialog p { overflow-wrap: anywhere; color: var(--muted); font-size: calc(1rem - 
 .document-settings .dialog-actions { margin-top: 0; }
 .details .preview-location { overflow-wrap: anywhere; }
 @media (max-width: 960px) { .document-options .toolbar-label { display: none; } }
+
+.document-settings { width: min(500px, 94vw); padding-bottom: 0; }
+.document-settings .index-folders { margin: 10px 0; }
+.document-settings .auto-update { font-size: .96rem; }
+.document-settings .dialog-actions {
+  position: sticky; bottom: 0; padding: 13px 0; background: var(--bg); border-top: 1px solid var(--line);
+}
+.document-settings p svg { vertical-align: middle; color: var(--accent-text); }
+.index-progress { display: flex; align-items: center; flex-wrap: wrap; gap: 5px;
+  padding: 10px; background: var(--tint); border-radius: 8px; font-size: .9rem; }
+.index-progress span { margin-left: auto; color: var(--accent-text); }
+.index-progress small { width: 100%; color: var(--muted); }
+.managed-folders { margin-block: 6px; max-height: 140px; overflow: auto; }
+.managed-path { display: flex; align-items: center; gap: 8px; padding: 6px 0; font-size: .92rem; }
+.managed-path span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.managed-path small { display: block; color: var(--muted); }
+.managed-path button { padding: 5px; }

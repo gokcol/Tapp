@@ -14,6 +14,9 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
+// Tests using independent databases still share the app-wide clear guard.
+#[cfg(test)]
+pub(crate) static TEST_INDEX: Mutex<()> = Mutex::new(());
 static ACTIVE: RwLock<()> = RwLock::new(());
 pub(crate) const FILE: &str = "content-v1.sqlite3";
 
@@ -118,6 +121,10 @@ fn required(q: &Query) -> Option<String> {
 
 impl Index {
     pub(super) fn open(path: &Path, q: &Query) -> Option<Self> {
+        Self::connect(path, required(q))
+    }
+
+    pub(super) fn connect(path: &Path, word: Option<String>) -> Option<Self> {
         let guard = ACTIVE.try_read().ok()?;
         let dir = path.parent()?;
         std::fs::create_dir_all(dir).ok()?;
@@ -147,13 +154,17 @@ impl Index {
             CREATE TABLE IF NOT EXISTS documents(
                 id INTEGER PRIMARY KEY AUTOINCREMENT, path BLOB UNIQUE, stamp TEXT, body TEXT, locations BLOB
             );
+            CREATE TABLE IF NOT EXISTS passages_v1(id INTEGER PRIMARY KEY, vectors BLOB);
+            CREATE TRIGGER IF NOT EXISTS forget_passages AFTER DELETE ON documents BEGIN
+                DELETE FROM passages_v1 WHERE id=old.id;
+            END;
             CREATE VIRTUAL TABLE IF NOT EXISTS terms USING fts5(
                 body, tokenize='trigram case_sensitive 1', content='', contentless_delete=1, detail=none
             );
             CREATE TRIGGER IF NOT EXISTS forget AFTER DELETE ON documents BEGIN
                 DELETE FROM terms WHERE rowid=old.id;
             END;").ok()?;
-        let candidates = required(q).and_then(|word| {
+        let candidates = word.and_then(|word| {
             let last = db
                 .query_row("SELECT coalesce(max(id),0) FROM documents", [], |r| {
                     r.get(0)
@@ -276,5 +287,125 @@ impl Index {
             self.failed.store(true, Ordering::Relaxed);
         }
         state.pending = 0;
+    }
+}
+
+// Background maintenance must not deserialize bodies just to establish freshness.
+impl Index {
+    pub(super) fn current(&self, path: &Path, stamp: &str) -> Result<bool> {
+        self.state
+            .lock()
+            .unwrap()
+            .db
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM documents WHERE path=? AND instr(stamp,?)=1)",
+            )?
+            .query_row(params![path.as_os_str().as_encoded_bytes(), stamp], |r| {
+                r.get(0)
+            })
+    }
+
+    pub(super) fn remove(&self, path: &Path) -> Result<()> {
+        self.state
+            .lock()
+            .unwrap()
+            .db
+            .prepare_cached("DELETE FROM documents WHERE path=?")?
+            .execute([path.as_os_str().as_encoded_bytes()])?;
+        Ok(())
+    }
+
+    // Use path components, never string prefixes (Work and Work2 differ).
+    // Read bounded pages before mutating the database.
+    pub(super) fn prune(
+        &self,
+        roots: &[std::path::PathBuf],
+        all: bool,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        let mut id = 0i64;
+        loop {
+            let paths = {
+                let state = self.state.lock().unwrap();
+                let mut stmt = state.db.prepare_cached(
+                    "SELECT id,path FROM documents WHERE id>? ORDER BY id LIMIT 256",
+                )?;
+                let paths = stmt
+                    .query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))?
+                    .collect::<Result<Vec<_>>>()?;
+                paths
+            };
+            if paths.is_empty() {
+                break;
+            }
+            for (row, bytes) in paths {
+                if cancel.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                id = row;
+                #[cfg(unix)]
+                let path = {
+                    use std::os::unix::ffi::OsStringExt;
+                    std::path::PathBuf::from(std::ffi::OsString::from_vec(bytes))
+                };
+                #[cfg(not(unix))]
+                let path = match String::from_utf8(bytes) {
+                    Ok(p) => std::path::PathBuf::from(p),
+                    Err(_) => continue,
+                };
+                if roots.iter().any(|r| path.starts_with(r))
+                    && (all || !path.symlink_metadata().is_ok_and(|m| m.is_file()))
+                {
+                    self.remove(&path)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn stats(path: &Path) -> (u64, u64) {
+    let Ok(meta) = path.symlink_metadata() else {
+        return (0, 0);
+    };
+    if !meta.is_file() {
+        return (0, 0);
+    }
+    let count = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .and_then(|db| {
+            db.busy_timeout(Duration::from_millis(50))?;
+            db.query_row("SELECT count(*) FROM documents", [], |r| {
+                r.get::<_, i64>(0).map(|n| n as u64)
+            })
+        })
+        .unwrap_or_default();
+    (count, meta.len())
+}
+
+impl Index {
+    pub(super) fn passages(&self, path: &Path, stamp: &str) -> Option<Vec<u8>> {
+        let state = self.state.lock().unwrap();
+        let mut read = state
+            .db
+            .prepare_cached(
+                "SELECT vectors FROM passages_v1 JOIN documents USING(id) WHERE path=? AND stamp=?",
+            )
+            .ok()?;
+        read.query_row(params![path.as_os_str().as_encoded_bytes(), stamp], |r| {
+            r.get(0)
+        })
+        .ok()
+    }
+
+    pub(super) fn save_passages(&self, path: &Path, stamp: &str, bytes: &[u8]) {
+        if self.failed.load(Ordering::Relaxed) {
+            return;
+        }
+        let state = self.state.lock().unwrap();
+        let result=state.db.execute("INSERT OR REPLACE INTO passages_v1(id,vectors) SELECT id,? FROM documents WHERE path=? AND stamp=?",
+            params![bytes,path.as_os_str().as_encoded_bytes(),stamp]);
+        if result.is_err() {
+            self.failed.store(true, Ordering::Relaxed);
+        }
     }
 }

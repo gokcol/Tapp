@@ -56,7 +56,11 @@ Your files and searches stay on your device. No account, advertising, analytics,
 
 Version 1.0 adds favorite folders, recent folders, compact rows, result filtering, and file actions. "File & Content Search" is our product subtitle; searching inside documents is planned and is not available yet. Current searches use file names and metadata. Natural-language support covers common patterns, not arbitrary sentences. Results are capped at 50,000 and index-only coverage may be incomplete.
 
-## Certification notes
+## Version 1.5.0 package checks
+
+The 1.5.0 build uses WinRT directly for Windows Search. Hybrid can scan when the service is unavailable. Search by meaning requires the optional local model. Background updates are opt-in and run while the app is open. The packaging job records required and optional findings separately in `WACK-summary.json`. Overall or required failures block the job. Review any remaining [optional desktop bridge warnings](https://learn.microsoft.com/en-us/windows/uwp/debug-test-perf/windows-desktop-bridge-app-tests) alongside the smoke test before submitting.
+
+## Version 1.0 certification notes
 
 The app is a full-trust Tauri desktop utility. It reads file-system metadata in user-selected locations and invokes the built-in PowerShell Windows Search provider in indexed modes. It does not elevate privileges or bypass Windows permissions. Use Thorough mode to test without relying on index coverage. No sign-in or test account is needed.
 

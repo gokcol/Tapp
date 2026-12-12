@@ -66,6 +66,7 @@ const examples: Record<string, string> = {
 
 const scopeHelp: Record<SearchScope, string> = {
   name: 'Search filenames or describe the files you want in the selected language.',
+  meaning: 'Find related passages with the optional offline multilingual model.',
   content: 'Find the exact phrase in ' + contentFormats + ' files.',
   name_or_content: 'Check the filename first, then look for the phrase in ' + contentFormats + ' files.',
 };
@@ -85,7 +86,7 @@ export function SearchBar({
   const languageTitle = 'Search language · ' + languages[language].name;
   const rulesTitle = 'Rules (' + ruleCount + ')';
   const mac = /Mac/.test(navigator.platform);
-  const placeholder = scope !== 'name' ? 'Enter a phrase…' : ruleCount ? 'Add a filename or search phrase…' :
+  const placeholder = scope === 'meaning' ? 'Describe a topic or idea…' : scope !== 'name' ? 'Enter a phrase…' : ruleCount ? 'Add a filename or search phrase…' :
     examples[language] ? 'Filename or “' + examples[language] + '”' : 'Filename or search phrase…';
 
   return <header className="search-header">
@@ -94,7 +95,7 @@ export function SearchBar({
         aria-expanded={sidebar} aria-controls="sidebar" onClick={onToggleSidebar}><PanelLeft /></button>
       <span className="scope-label">Search in</span>
       <LocationPicker roots={roots} onChoose={onChooseLocation} onSelect={onSelect} recent={recent} favorites={favorites} />
-      {contentSearch && <button className="document-options" data-active={indexed || ocr}
+      {(contentSearch || indexed) && <button className="document-options" data-active={indexed || ocr}
         onClick={onDocuments} aria-haspopup="dialog" disabled={busy} aria-label="Index and OCR settings"
         title={'Local index ' + (indexed ? 'on' : 'off') + ' · OCR ' + (ocr ? 'on' : 'off')}>
         <Database /><span className="toolbar-label">{indexed && ocr ? 'Index + OCR' : indexed ? 'Index on' : ocr ? 'OCR on' : 'Index & OCR'}</span>

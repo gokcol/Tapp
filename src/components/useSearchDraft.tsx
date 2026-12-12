@@ -72,7 +72,7 @@ export function useSearchDraft(
     // A content phrase can itself be a filename, date or search expression.
     // Keep it literal, including quotes and spaces, even in combined scope.
     const { rules: inferred, range } = scope === 'name' ? parse(text, language, now, custom) : {
-      rules: text.trim() ? [{ field: scope, op: 'contains', value: text }] : [], range: undefined,
+      rules: text.trim() ? [scope === 'meaning' ? { field: 'content', op: 'semantic', value: text } : { field: scope, op: 'contains', value: text }] : [], range: undefined,
     };
     const templates = [...ruleTemplates(inferred, range), ...manual];
     const rules: Rule[] = [...inferred, ...manual.map(rule => resolveRule(rule, now))];

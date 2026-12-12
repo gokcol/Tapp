@@ -30,6 +30,8 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Verify automatic folder updates with native notifications
+        run: cargo test --manifest-path src-tauri/Cargo.toml native_watcher -- --ignored --nocapture
       - run: npm run tauri build
       - name: Package Microsoft Store MSIX
         if: runner.os == 'Windows'

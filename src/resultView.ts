@@ -8,7 +8,7 @@ type ResultView = SortedBy & {
   filter: string;
 };
 type Action =
-  | { type: 'clear' }
+  | { type: 'clear'; relevance?: boolean }
   | { type: 'append'; rows: FileRow[] }
   | { type: 'sort'; field: string }
   | { type: 'filter'; text: string }
@@ -22,7 +22,7 @@ const names = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' 
 function comparator({ sort, ascending }: SortedBy) {
   const direction = ascending ? 1 : -1;
   return (a: FileRow, b: FileRow) => {
-    const diff = sort === 'size' ? a.size - b.size : sort === 'modified' ? a.modified - b.modified : 0;
+    const diff = sort === 'relevance' ? (b.similarity ?? 0) - (a.similarity ?? 0) : sort === 'size' ? a.size - b.size : sort === 'modified' ? a.modified - b.modified : 0;
     return (diff || names.compare(a.name, b.name) || names.compare(a.path, b.path)) * direction;
   };
 }
@@ -73,7 +73,7 @@ export function exportRows(view: ResultView) {
 export function updateView(view: ResultView, action: Action): ResultView {
   switch (action.type) {
     case 'clear':
-      return { ...emptyView, sort: view.sort, ascending: view.ascending };
+      return action.relevance ? { ...emptyView, sort: 'relevance' } : view.sort === 'relevance' ? emptyView : { ...emptyView, sort: view.sort, ascending: view.ascending };
     case 'append': {
       if (!action.rows.length) return view;
       const compare = comparator(view);

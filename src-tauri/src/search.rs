@@ -1,3 +1,9 @@
+#[cfg(any(target_os = "macos", test))]
+use std::io::{BufRead, BufReader};
+#[cfg(windows)]
+mod windows_index;
+#[cfg(windows)]
+use windows_index::index;
 mod priority;
 use crate::matcher::{
     content::{DocumentScan, Matches},
@@ -7,9 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     fs::Metadata,
-    io::{BufRead, BufReader},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -136,7 +140,7 @@ pub(crate) fn entry(p: &Path, m: &Metadata) -> FileEntry {
     }
 }
 
-fn hidden_flag(_meta: &std::fs::Metadata) -> bool {
+pub(crate) fn hidden_flag(_meta: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -153,7 +157,7 @@ fn hidden_flag(_meta: &std::fs::Metadata) -> bool {
     }
 }
 
-fn trash_dir(path: &Path) -> bool {
+pub(crate) fn trash_dir(path: &Path) -> bool {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     matches!(name.as_ref(), ".Trash" | ".Trashes")
         || name
@@ -163,7 +167,7 @@ fn trash_dir(path: &Path) -> bool {
         || path.ends_with(".local/share/Trash")
 }
 
-fn package(path: &Path) -> bool {
+pub(crate) fn package(path: &Path) -> bool {
     let ext = path.extension().unwrap_or_default().to_string_lossy();
     ["app", "bundle", "framework"]
         .iter()
@@ -172,7 +176,7 @@ fn package(path: &Path) -> bool {
 
 // Keep a whole-disk scan inside its requested volumes, without traversing
 // system mirrors or virtual device trees. Explicitly chosen folders still work.
-fn system_tree(root: &Path, path: &Path) -> bool {
+pub(crate) fn system_tree(root: &Path, path: &Path) -> bool {
     if root != Path::new("/") {
         return false;
     }
@@ -271,6 +275,7 @@ fn indexed_entry(
 // The providers write NUL-separated paths. Forward the complete paths in
 // each available read together, without waiting for a full batch. An OS read
 // can split a path in the middle of a UTF-8 character, so decode only later.
+#[cfg(any(target_os = "macos", test))]
 fn read_index(mut reader: impl BufRead, mut send: impl FnMut(Vec<u8>) -> bool) {
     let mut pending = Vec::new();
     while let Ok(bytes) = reader.fill_buf() {
@@ -287,37 +292,31 @@ fn read_index(mut reader: impl BufRead, mut send: impl FnMut(Vec<u8>) -> bool) {
     }
 }
 
-// Index providers use documented OS query tools. Requests are passed as arguments or
-// environment values; user input is never interpolated into shell source.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn index(
+    _: &str,
+    _: Option<&str>,
+    _: &AtomicBool,
+    _: impl FnMut(&Path) -> bool,
+) -> Result<(), String> {
+    Err("Native index integration is unavailable on this platform. Use Thorough search.".into())
+}
+
+#[cfg(target_os = "macos")]
 fn index(
     root: &str,
     term: Option<&str>,
     cancel: &AtomicBool,
     mut visit: impl FnMut(&Path) -> bool,
 ) -> Result<(), String> {
-    let mut command;
-    if cfg!(target_os = "macos") {
-        command = Command::new("/usr/bin/mdfind");
-        let query = term.map_or_else(
-            || "kMDItemFSName == '*'".to_owned(),
-            |word| format!("kMDItemTextContent == '*{word}*'cd"),
-        );
-        command.args(["-0", "-onlyin", root, &query]);
-    } else if cfg!(windows) {
-        command = Command::new("powershell.exe");
-        command.env("TAPP_SEARCH_QUERY", priority::sql(root, term));
-        command.args(["-NoProfile","-NonInteractive","-Command",r#"$ErrorActionPreference='Stop'; [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false); $c=New-Object System.Data.OleDb.OleDbConnection('Provider=Search.CollatorDSO;Extended Properties="Application=Windows"'); $c.Open(); $q=$c.CreateCommand(); $q.CommandText=$env:TAPP_SEARCH_QUERY; $r=$q.ExecuteReader(); while($r.Read()){[Console]::Write($r.GetString(0)+[char]0)}; $c.Close()"#]);
-    } else {
-        return Err(
-            "Native index integration is unavailable on this platform; use Thorough search.".into(),
-        );
-    }
+    use std::process::{Command, Stdio};
+    let mut command = Command::new("/usr/bin/mdfind");
+    let query = term.map_or_else(
+        || "kMDItemFSName == '*'".to_owned(),
+        |word| format!("kMDItemTextContent == '*{word}*'cd"),
+    );
+    command.args(["-0", "-onlyin", root, &query]);
     command.stdout(Stdio::piped()).stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
     let mut child = command.spawn().map_err(|e| e.to_string())?;
     let stdout = child.stdout.take().unwrap();
     let (tx, rx) = std::sync::mpsc::sync_channel(4);

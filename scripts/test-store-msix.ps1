@@ -52,8 +52,19 @@ try {
         & $appcert reset | Out-Null
         $report = Join-Path ([IO.Path]::GetFullPath($Reports)) 'WACK.xml'
         $process = Start-Process $appcert -ArgumentList @('test','-apptype','windowsstoreapp','-appxpackagepath',"`"$copy`"",'-reportoutputpath',"`"$report`"") -PassThru
-        if ($process.WaitForExit(180000)) { $wack = 'requires-report-review' }
-        else { Stop-Process -Id $process.Id -Force; $wack = 'timeout-requires-review' }
+        if (!$process.WaitForExit(180000)) {
+            Stop-Process -Id $process.Id -Force
+            throw 'WACK timed out. No certification result was verified.'
+        }
+        $wack = & "$PSScriptRoot/read-wack.ps1" -ReportPath $report
+        $wack | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $Reports 'WACK-summary.json') -Encoding utf8
+        foreach ($test in $wack.optionalFailures) {
+            Write-Warning "Optional WACK finding $($test.name). Inspect WACK-summary.json for the references."
+        }
+        if ($wack.overall -ne 'PASS' -or $wack.requiredFailures.Count -gt 0) {
+            throw "Windows App Certification Kit failed a mandatory check. See WACK-summary.json."
+        }
+        $wack = $wack.overall
     }
     Get-Process -Name myfind -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($registered.InstallLocation) } | Stop-Process -Force
     Remove-AppxPackage -Package $registered.PackageFullName

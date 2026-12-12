@@ -3,6 +3,7 @@ mod document;
 mod locations;
 mod matcher;
 mod search;
+use matcher::content::maintenance;
 use std::io::{self, BufWriter, Write};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -55,18 +56,6 @@ async fn document_tools() -> Result<matcher::content::ocr::Tools, String> {
 }
 
 #[tauri::command]
-async fn clear_document_index(app: tauri::AppHandle) -> Result<(), String> {
-    let path = app
-        .path()
-        .app_local_data_dir()
-        .map_err(|e| e.to_string())?
-        .join(matcher::content::local::FILE);
-    tauri::async_runtime::spawn_blocking(move || matcher::content::local::clear(&path))
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
 async fn search(
     app: tauri::AppHandle,
     jobs: tauri::State<'_, Jobs>,
@@ -74,7 +63,7 @@ async fn search(
     id: String,
 ) -> Result<(), String> {
     let mut query = query;
-    if query.local_index {
+    if query.local_index || query.rules.iter().any(|r| r.op == "semantic") {
         query.index_file = app
             .path()
             .app_local_data_dir()
@@ -140,6 +129,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(Jobs::default())
+        .manage(maintenance::Service::default())
         .invoke_handler(tauri::generate_handler![
             home,
             locations::search_locations,
@@ -147,11 +137,16 @@ fn main() {
             cancel,
             export_csv,
             document_tools,
-            clear_document_index,
+            maintenance::clear_document_index,
+            matcher::content::semantic::import_model,
+            matcher::content::semantic::model_installed,
+            maintenance::index_status,
+            maintenance::manage_index,
             open_item
         ])
         .on_window_event(|w, e| {
             if matches!(e, tauri::WindowEvent::Destroyed) {
+                w.state::<maintenance::Service>().cancel();
                 if let Some(c) = w.state::<Jobs>().0.lock().unwrap().as_ref() {
                     c.store(true, Ordering::Relaxed);
                 }

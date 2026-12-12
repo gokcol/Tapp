@@ -22,15 +22,11 @@ pub(super) fn term(q: &Query) -> Option<String> {
         .map(String::from)
 }
 
-pub(super) fn sql(root: &str, term: Option<&str>) -> String {
-    let base = "SELECT System.ItemPathDisplay FROM SYSTEMINDEX";
-    match term {
-        Some(word) => format!(
-            r#"{base} WHERE SCOPE='file:{}' AND CONTAINS(System.Search.Contents, '"{word}*"')"#,
-            root.replace('\\', "/").replace('\'', "''")
-        ),
-        None => base.to_owned(),
-    }
+#[cfg(any(windows, test))]
+pub(super) fn content_filter(word: &str) -> Option<String> {
+    // AQS value only. The scope is a native StorageFolder, never query text.
+    (!word.is_empty() && word.len() <= 64 && word.chars().all(char::is_alphanumeric))
+        .then(|| format!(r#"System.Search.Contents:"{word}""#))
 }
 
 fn fingerprint(path: &Path) -> u64 {

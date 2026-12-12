@@ -90,6 +90,10 @@ try {
   await page.getByRole('button', {name:'Search', exact:true}).click();
   await status.filter({hasText:'Finished'}).filter({hasText:'Indexed coverage only'}).waitFor({timeout:45000});
   const indexStatus = await status.innerText();
+  // Hosted runners may have no indexed folders. Either indexed hits or a
+  // clean, bounded return with the explicit coverage warning are acceptable.
+  assert.match(indexStatus, /Finished .*Indexed coverage only/);
+  assert.doesNotMatch(indexStatus, /powershell|cmd\.exe/i);
 
   // Keep the existing search checks and Store screenshots in the default layout.
   const settings = page.getByRole('button', {name:'Appearance settings', exact:true});

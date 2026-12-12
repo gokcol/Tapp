@@ -1,8 +1,8 @@
-# Tapp Find 1.4.0
+# Tapp Find 1.5.0
 
 **File & Content Search**
 
-[Version 1.4.0](docs/release-1.4.0.md) searches document text as well as filenames and metadata. It adds Excel, PowerPoint, OpenDocument, HTML and XML, plus an optional local index and on-device OCR. The [appearance presets](docs/release-1.2.0.md), custom filters and saved searches remain available. Formerly MyFind and Calico Sleuth.
+[Version 1.5.0](docs/release-1.5.0.md) adds automatic updates for folders you choose, offline search by meaning and direct Windows Search integration. You can still search by name, metadata or document text without installing a model. Formerly MyFind and Calico Sleuth.
 
 A local desktop file finder for macOS, Windows, and Linux. Built with Rust, Tauri 2, React, and TypeScript.
 
@@ -51,12 +51,21 @@ Editing a rule inferred from the search text moves the criteria into explicit fi
 
 **Hybrid** starts a direct scan and uses Spotlight or Windows Search to prioritize up to 128 candidates for suitable content queries. Every candidate still passes the same local checks. **Thorough** skips the OS index. Content rules temporarily switch **Fast** to **Hybrid**. Linux uses direct scanning for content. Folder totals still require **Thorough**. Under **Match all**, file attributes narrow the search before documents are read.
 
+#### Search by meaning
+
+Download [Tapp-Find-Multilingual-v1.tappmodel](https://github.com/gokcol/Tapp/releases/download/v1.5.0/Tapp-Find-Multilingual-v1.tappmodel) once (140 MiB). Choose **Meaning → Index & OCR → Import model…** and select the file. The app checks its SHA-256 digest and stores a local copy. No network service is used during search.
+
+Enter a short description such as `travel expenses` or `seyahat masrafları`. You can also combine **Rules → Text content → is related to** with metadata filters. Review the excerpt and its location. The percentage measures similarity. Matches are approximate and can vary by language. Results are ranked within the configured result limit. Use **Content** for exact phrases, codes and names. Enabling the local index allows later queries to reuse passage vectors.
+
+The pack adapts [MinishLab's multilingual Model2Vec weights](https://huggingface.co/minishlab/potion-multilingual-128M/tree/73908c3438cf03b6a01bcb9611d62b23d0726f08) with [MIT attribution](docs/semantic-model-license.txt). To rebuild with Python 3.11+ and NumPy, place that revision's `tokenizer.json` and `model.safetensors` in a directory and run `python3 scripts/pack-semantic-model.py DIRECTORY Tapp-Find-Multilingual-v1.tappmodel`. The script validates both source digests.
+
 #### Index & OCR
 
-In a content search, click **Index & OCR** beside the folder selector. Both options start off.
+In a content or meaning search, click **Index & OCR** beside the folder selector. Indexing, automatic updates and OCR start off.
 
-- **Local index** remembers your selected folders. All current roots must be opted in. Searches populate and update a local SQLite FTS5 index as they read files. Each search still checks the filesystem and verifies read access, size, timestamps and OCR settings before reusing text. Changed files are refreshed on the next search that reads them. There is no background watcher. The status bar reports how many reads were reused. If storage is unavailable, the scan continues directly.
-- The index stores unencrypted document text, locations and paths. Older entries can remain after moving or deleting a file. **Clear entire index** removes the database and resets indexing for every folder. To force fresh extraction, turn off Local index. The database has a 512 MiB budget with standard 4 KiB pages. Extracted text over 4 MiB is searched without caching.
+- **Local index** remembers your selected folders. All current roots must be opted in. Searches populate and update a local SQLite FTS5 index as they read files. Each search still checks the filesystem and verifies read access, size, timestamps and OCR settings before reusing text. The default is to refresh changed files on the next search that reads them. The status bar reports how many reads were reused. If storage is unavailable, the scan continues directly.
+- **Update automatically** scans visible documents in selected folders when you apply the setting and when you launch Tapp Find. It tracks changes while the app is open. Background scans skip hidden items, packages, trash, symlinks and OCR. **Pause** keeps the index and stops watching. Use the refresh button to catch up after a missed notification or a disconnected disk. Remove a folder with the trash button and confirm to delete its indexed entries. A parent folder that is still being indexed can add those documents again.
+- The index stores unencrypted document text, locations, paths and passage vectors. Older entries can remain after moving or deleting a file. **Clear entire index** removes the database and resets indexing for every folder. To force fresh extraction, turn off Local index. The database has a 512 MiB budget with standard 4 KiB pages. Extracted text over 4 MiB is searched without caching.
 - **Text recognition** lists installed Tesseract languages. Choose one for this session. Tesseract reads supported images and Poppler's `pdftoppm` renders PDF pages with no extracted text. Both programs run locally and are optional. On macOS and Linux the app checks `/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`. On Windows it checks `Tesseract-OCR`, `poppler/Library/bin` and `poppler/bin` under Program Files. OCR can misread text, especially with faint scans or an incorrect language. Scans inside pages that also contain native text may be missed.
 - OCR runs serially, with a maximum of 24 megapixels per image, 50 OCR pages per PDF and 25 seconds per tool invocation. If recognition stops partway through a PDF, available text can still produce positive matches. The app flags incomplete OCR and avoids caching the partial result.
 
@@ -82,7 +91,7 @@ Open **Rules → Search options** to include hidden items, package contents or t
 - **Fast** uses the native index only for filename and metadata searches. It may miss unindexed files.
 - **Thorough** scans the filesystem on every platform.
 
-macOS queries Spotlight using `mdfind`; Windows queries Windows Search through the built-in PowerShell/OLE DB provider. Index queries have a 30-second timeout. Linux currently supports the scanner; Hybrid falls back with an explanatory message. Symlinks are returned but never followed. Searches respect OS access permissions. Enable Full Disk Access yourself in macOS settings if you want protected locations to be searchable.
+macOS queries Spotlight using `mdfind`. Windows uses folder-scoped WinRT queries directly against Windows Search. Index queries have a 30-second timeout. Linux currently supports the scanner; Hybrid falls back with an explanatory message. Symlinks are returned but never followed. Searches respect OS access permissions. Enable Full Disk Access yourself in macOS settings if you want protected locations to be searchable.
 
 ### Folders and results
 

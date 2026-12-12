@@ -71,6 +71,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   }
   const { advanced, setAdvanced } = draft;
   const [indexFolders, setIndexFolders] = useState<string[]>(() => readFolders('tapp-index-folders', Infinity));
+  const [watching, setWatching] = useState<string[]>(() => readFolders('tapp-watch-folders', Infinity).filter((p: string) => indexFolders.includes(p)));
   const [ocrLanguage, setOcrLanguage] = useState('');
   const indexed = roots.length > 0 && roots.every(p => indexFolders.includes(p));
   const contentOptions = draft.contentSearch ? {
@@ -81,6 +82,15 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
     setIndexFolders(folders);
     persist('tapp-index-folders', folders);
   }
+  function rememberWatches(next: string[]) {
+    setWatching(next);
+    persist('tapp-watch-folders', next);
+  }
+  const manage = (watch: string[], refresh: string[] = [], forget: string[] = []) =>
+    invoke<void>('manage_index', { watch, refresh, forget });
+  useEffect(() => {
+    if (watching.length) manage(watching).catch(e => setStatus(String(e)));
+  }, []);
   const fingerprint = JSON.stringify(query);
   const dirty = !!lastQuery && lastQuery !== fingerprint;
 
@@ -164,9 +174,9 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
     return () => window.removeEventListener('keydown', key);
   }, [busy, dialog, appearance]);
 
-  function clearResults() {
+  function clearResults(relevance = false) {
     discardPending();
-    dispatch({ type: 'clear' });
+    dispatch({ type: 'clear', relevance });
     setSelected(null);
     setError('');
   }
@@ -236,7 +246,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   const startSearch = async () => {
     if (busy || pending.current || !ready || !checkCriteria()) return;
     const request = { ...draft.forRun(), ...contentOptions };
-    clearResults();
+    clearResults(request.rules.some(r => r.op === 'semantic'));
     setLastQuery(JSON.stringify(request));
     setPhase('running');
     jobRefOptions.current = request;
@@ -416,7 +426,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
             selected={selected} setSelected={setSelected} busy={busy} actions={actions} compact={compact}
             focusFirst={focusFirst} searchId={jobRef.current + filter}
             emptyState={filteredRows.length ? null : <EmptyResults phase={phase} filtered={!!filter && !!rows.length} dirty={dirty}
-              documents={draft.scope === 'content'} hasRules={draft.hasCriteria} error={error} onClearFilter={clearFilter} onEdit={() => setAdvanced(true)}
+              documents={draft.scope === 'content' || draft.scope === 'meaning'} meaning={draft.scope === 'meaning'} hasRules={draft.hasCriteria} error={error} onClearFilter={clearFilter} onEdit={() => setAdvanced(true)}
               onPreset={id => addPreset(id, true)} isApplied={id => draft.presetIndex(id) >= 0}
               onStart={startSearch} onChoose={chooseLocation} canRun={ready} />}
           />
@@ -431,8 +441,20 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
       </main>
 
       {dialog === 'documents' && <DocumentSettings roots={roots} indexed={indexed} language={ocrLanguage}
-        onClear={() => changeIndex([])} onClose={() => setDialog(null)}
-        onApply={(index, lang) => {
+        folders={indexFolders} watching={watching}
+        onClear={() => { changeIndex([]); rememberWatches([]); }} onClose={() => setDialog(null)}
+        onManage={async (action, path) => {
+          const next = action === 'refresh' ? watching : watching.filter(p => p !== path);
+          await manage(next, action === 'refresh' ? [path] : [], action === 'forget' ? [path] : []);
+          rememberWatches(next);
+          if (action === 'forget') changeIndex(indexFolders.filter(p => p !== path));
+        }}
+        onApply={async (index, auto, lang) => {
+          const next = index && auto ? Array.from(new Set([...watching, ...roots])) : watching.filter(p => !roots.includes(p));
+          if (next.length !== watching.length) {
+            await manage(next);
+            rememberWatches(next);
+          }
           if (index !== indexed) changeIndex(index ? Array.from(new Set([...indexFolders, ...roots])) : indexFolders.filter(p => !roots.includes(p)));
           setOcrLanguage(lang);
           setDialog(null);

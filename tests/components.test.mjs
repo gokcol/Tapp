@@ -489,7 +489,7 @@ test('typing and clearing update the visible rules before the search runs', asyn
 
 test('content scopes keep filenames, dates and quotes literal while Name interprets the same input', async () => {
   const phrase = 'PDFs modified last month "annual"';
-  assert.deepEqual([...queryScope().options].map(o => o.textContent), ['Name', 'Content', 'Name + Content']);
+  assert.deepEqual([...queryScope().options].map(o => o.textContent), ['Name', 'Content', 'Name + Content', 'Meaning']);
   assert.equal(queryScope().value, 'name');
   await change(searchMode(), 'fast');
   await change(queryInput(), phrase);
@@ -521,7 +521,7 @@ test('manual content rules offer compatible comparisons and keep the selected mo
   await change(ruleControl('Attribute', 2), 'content');
   const operators = () => [...ruleControl('Operator', 2).options].map(o => o.value).sort();
   const positive = ['contains', 'contains_all', 'contains_any', 'regex', 'words'];
-  assert.deepEqual(operators(), [...positive, 'not_contains', 'not_regex'].sort());
+  assert.deepEqual(operators(), [...positive, 'not_contains', 'not_regex', 'semantic'].sort());
   assert.match(container.querySelector('.rule-guide').textContent, /PDF, DOCX, TXT, Markdown, CSV, Excel/);
   await change(ruleControl('Operator', 2), 'not_regex');
   await change(ruleControl('Value', 2), 'preliminary draft');
@@ -1474,4 +1474,41 @@ test('indexing is opt-in by folder and OCR is only sent on content queries', asy
   assert.ok(calls.some(c => c.command === 'clear_document_index'));
   assert.equal(container.querySelector('[aria-label="Local index"]').checked, false);
   await click(button('Cancel'));
+});
+
+test('meaning is a local content operation with relevance ordering and editable rules', async () => {
+  await change(queryScope(), 'meaning');
+  await change(queryInput(), 'seyahat masrafları');
+  await click(button('Search'));
+  assert.deepEqual(lastSearch().query.rules, [{ field: 'content', op: 'semantic', value: 'seyahat masrafları' }]);
+  assert.equal(lastSearch().query.local_index, undefined);
+  await results([{ ...makeRow(1), similarity: 0.3 }, { ...makeRow(2), similarity: 0.85 }]);
+  assert.ok(container.querySelector('.row').textContent.includes(makeRow(2).name));
+  await click(button('Rules (1)'));
+  assert.equal(ruleControl('Operator').value, 'semantic');
+  await change(ruleControl('Operator'), 'contains');
+  await click(button('Search'));
+  assert.equal(lastSearch().query.rules[0].op, 'contains');
+});
+
+test('automatic indexing is opt-in, can be paused and removed by folder', async () => {
+  await change(queryScope(), 'content');
+  await click(button('Index and OCR settings'));
+  await click(container.querySelector('[aria-label="Local index"]'));
+  const auto = container.querySelector('[aria-label="Update automatically"]');
+  assert.equal(auto.checked, false);
+  await click(auto);
+  await click(button('Apply'));
+  const actions = () => calls.filter(c => c.command === 'manage_index').map(c => c.args);
+  assert.deepEqual(actions().at(-1), { watch: ['/sample'], refresh: [], forget: [] });
+  await click(button('Index and OCR settings'));
+  await click(button('Pause'));
+  assert.deepEqual(actions().at(-1).watch, []);
+  await click(button('Refresh /sample'));
+  assert.deepEqual(actions().at(-1).refresh, ['/sample']);
+  await click(button('Remove from index /sample'));
+  assert.deepEqual(actions().at(-1).forget, []);
+  await click(button('Remove from index /sample'));
+  assert.deepEqual(actions().at(-1).forget, ['/sample']);
+  assert.deepEqual(JSON.parse(localStorage.getItem('tapp-index-folders')), []);
 });

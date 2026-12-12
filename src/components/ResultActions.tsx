@@ -8,7 +8,7 @@ export type MatchPreview = { before: string; hit: string; after: string; locatio
 export type FileRow = {
   name: string; path: string; extension: string; kind: string; size: number;
   modified: number; created: number | null; accessed: number | null;
-  previews?: MatchPreview[]; match_count?: number;
+  previews?: MatchPreview[]; match_count?: number; similarity?: number;
 };
 export type FileActions = {
   onOpen: (path: string) => Promise<void>;

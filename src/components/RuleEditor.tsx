@@ -54,7 +54,7 @@ const combinedOps = {
   contains: textOps.contains, contains_all: textOps.contains_all, words: textOps.words,
   contains_any: textOps.contains_any, regex: textOps.regex,
 };
-const contentOps = { ...combinedOps, not_contains: textOps.not_contains, not_regex: textOps.not_regex };
+const contentOps = { ...combinedOps, semantic: 'is related to', not_contains: textOps.not_contains, not_regex: textOps.not_regex };
 const sizeUnits: Record<string, number> = { B: 1, KB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12 };
 const timeUnits = ['hours', 'days', 'weeks', 'months', 'years'];
 
@@ -72,6 +72,7 @@ function guidance({ field, op }: Rule): string {
   if (dateFields.includes(field)) return op === 'equals'
     ? 'Matches the exact local time. Use after and before to cover a full day.'
     : 'Choose a local date and time. Shortcuts set the time to midnight.';
+  if (op === 'semantic') return 'Find related passages using the local multilingual model. Install the pack under Index & OCR.';
   if (op === 'contains_all') return 'Separate fragments with spaces. Each can appear anywhere, even inside a word.';
   if (op === 'words') return 'Separate words with spaces. All must appear as whole words, in any order.';
   if (op.endsWith('_any')) return field === 'extension'
@@ -283,7 +284,7 @@ export function RuleEditor(props: Props) {
   };
   const insertRule = (index: number) => {
     focusNext.current = { index, control: 'attribute' };
-    setRules(list => [...list.slice(0, index), { field: props.scope, op: 'contains', value: '' }, ...list.slice(index)]);
+    setRules(list => [...list.slice(0, index), props.scope === 'meaning' ? { field: 'content', op: 'semantic', value: '' } : { field: props.scope, op: 'contains', value: '' }, ...list.slice(index)]);
   };
   const removeRule = (index: number, count = 1) => {
     focusNext.current = { index: Math.min(index, rules.length - count - 1), control: 'attribute' };

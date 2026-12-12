@@ -5,12 +5,12 @@ import type { Rule } from './components/SearchTools';
 // editor remain ordinary timestamp rules. 'week' is the 1.0 preview shortcut.
 type RelativeBound = { field: string; op: string; period: 'week' | 'month' };
 export type FilterRule = Rule | RelativeBound | 'week';
-export const searchScopes = { name: 'Name', content: 'Content', name_or_content: 'Name + Content' };
+export const searchScopes = { name: 'Name', content: 'Content', name_or_content: 'Name + Content', meaning: 'Meaning' };
 export const contentFormats = 'PDF, DOCX, TXT, Markdown, CSV, Excel, PowerPoint, OpenDocument, HTML and XML';
 export type SearchScope = keyof typeof searchScopes;
 
 export function isContentField(field: string) {
-  return field === 'content' || field === 'name_or_content';
+  return field === 'content' || field === 'name_or_content' || field === 'meaning';
 }
 
 export type RuleOptions = {

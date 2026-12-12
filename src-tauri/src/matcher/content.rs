@@ -2,10 +2,12 @@
 //! Only short original-text excerpts cross the webview boundary.
 use super::{Candidate, Fold, Matcher};
 pub(crate) mod local;
+pub(crate) mod maintenance;
 mod markup;
 pub(crate) mod ocr;
 mod office;
 mod pdf;
+pub(crate) mod semantic;
 mod sheets;
 use crate::search::{entry, FileEntry, Rule};
 use rayon::prelude::*;
@@ -49,6 +51,8 @@ pub struct Preview {
 
 #[derive(Clone, Serialize, Debug, Default)]
 pub struct Matches {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    similarity: Option<f32>,
     match_count: usize,
     previews: Vec<Preview>,
 }
@@ -60,10 +64,16 @@ pub(super) struct ContentRule {
     regex: bool,
     require_all: bool,
     patterns: Vec<Regex>,
+    meaning: Option<semantic::Meaning>,
 }
 
 impl ContentRule {
-    pub(super) fn compile(rule: &Rule, fold: &Fold) -> Result<Self, String> {
+    pub(super) fn compile(
+        rule: &Rule,
+        fold: &Fold,
+        model_dir: Option<&Path>,
+        prior: &[Self],
+    ) -> Result<Self, String> {
         let op = rule.op.as_str();
         let allow_name = rule.field == "name_or_content";
         let negative = matches!(op, "not_contains" | "not_regex");
@@ -74,6 +84,22 @@ impl ContentRule {
         let value = fold.with_text(&rule.value, regex, str::to_owned);
         if value.trim().is_empty() {
             return Err("Enter text to find in documents.".into());
+        }
+        if op == "semantic" && !allow_name {
+            let model_dir = model_dir.ok_or("Select a model in Index & OCR.")?;
+            let meaning = semantic::Meaning::new(
+                model_dir,
+                &rule.value,
+                prior.iter().find_map(|r| r.meaning.as_ref()),
+            )?;
+            return Ok(Self {
+                allow_name,
+                negative,
+                regex,
+                require_all: false,
+                patterns: Vec::new(),
+                meaning: Some(meaning),
+            });
         }
         let terms: Vec<&str> = match op {
             "regex" | "not_regex" | "contains" | "not_contains" => vec![&value],
@@ -119,6 +145,7 @@ impl ContentRule {
         }
         Ok(Self {
             allow_name,
+            meaning: None,
             negative,
             regex,
             require_all: matches!(op, "words" | "contains_all"),
@@ -163,7 +190,7 @@ impl ReadTask<'_> {
                     Document::read(&file, &actual, &self.ext, &matcher.ocr, cancel)
                 })
                 .unwrap_or(Err("unreadable"))?;
-                if let Some((i, s)) = key {
+                if let Some((i, s)) = key.as_ref() {
                     if !doc.locations.incomplete
                         && !cancel.load(Ordering::Relaxed)
                         && file
@@ -171,19 +198,36 @@ impl ReadTask<'_> {
                             .ok()
                             .and_then(|m| local::stamp(&m, &matcher.ocr))
                             .as_ref()
-                            == Some(&s)
+                            == Some(s)
                     {
-                        i.store(&self.path, &s, &doc);
+                        i.store(&self.path, s, &doc);
                     }
                 }
                 doc
             }
         };
-        let row = doc.evaluate(&self.rules, matcher, cancel).map(|evidence| {
-            let mut row = entry(&self.path, &self.meta);
-            row.matches = evidence;
-            row
-        });
+        let mut passages = Vec::new();
+        if let Some(meaning) = self.rules.iter().find_map(|rule| rule.meaning.as_ref()) {
+            let cached = key
+                .as_ref()
+                .and_then(|(i, stamp)| i.passages(&self.path, stamp));
+            passages = if let Some(bytes) = cached {
+                bytes
+            } else {
+                let bytes = meaning.passages(&doc.text, cancel)?;
+                if let Some((i, stamp)) = key.as_ref() {
+                    i.save_passages(&self.path, stamp, &bytes);
+                }
+                bytes
+            };
+        }
+        let row = doc
+            .evaluate(&self.rules, matcher, cancel, &passages)
+            .map(|evidence| {
+                let mut row = entry(&self.path, &self.meta);
+                row.matches = evidence;
+                row
+            });
         Ok((row, doc.locations.incomplete))
     }
 }
@@ -561,19 +605,41 @@ impl Document {
         rules: &[&ContentRule],
         matcher: &Matcher,
         cancel: &AtomicBool,
+        passages: &[u8],
     ) -> Option<Option<Box<Matches>>> {
         let mut matched = false;
         let mut result = Matches::default();
+        for rule in rules.iter().filter_map(|r| r.meaning.as_ref()) {
+            if let Some((range, score)) = rule.best(passages, &self.text) {
+                matched = true;
+                result.match_count += 1;
+                result.similarity = Some(result.similarity.unwrap_or_default().max(score));
+                if result.previews.len() < MAX_PREVIEWS {
+                    let mut preview = self.excerpt(range);
+                    preview.location =
+                        format!("Related · {} · {:.0}%", preview.location, score * 100.);
+                    result.previews.push(preview);
+                }
+            } else if !matcher.any {
+                return None;
+            }
+        }
         // Literal rules share one normalized buffer. Regex rules fold accents
         // only and delegate case to the regex engine, just like filename rules.
         for regex in [false, true] {
-            if !rules.iter().any(|rule| rule.regex == regex) {
+            if !rules
+                .iter()
+                .any(|rule| rule.regex == regex && rule.meaning.is_none())
+            {
                 continue;
             }
             let fold = &matcher.fold;
             fold.with_text(&self.text, regex, |haystack| {
                 let mut ranges = vec![];
-                for rule in rules.iter().filter(|r| r.regex == regex) {
+                for rule in rules
+                    .iter()
+                    .filter(|r| r.regex == regex && r.meaning.is_none())
+                {
                     if cancel.load(Ordering::Relaxed) {
                         return None;
                     }

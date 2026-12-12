@@ -443,7 +443,11 @@ fn hybrid_keeps_unindexed_files_and_treats_input_as_data() {
     let mut q = request(dir.path(), "alpha's / \"$() beta");
     q.mode = "hybrid".into();
     assert_eq!(priority::term(&q).as_deref(), Some("alpha"));
-    assert!(priority::sql("C:\\O'Brien", Some("alpha")).contains("SCOPE='file:C:/O''Brien'"));
+    assert_eq!(
+        priority::content_filter("Ödeme").as_deref(),
+        Some(r#"System.Search.Contents:"Ödeme""#)
+    );
+    assert!(priority::content_filter("x • \" OR \"").is_none());
     assert_eq!(collect(q.clone()).0.len(), 1);
     q.rules[0].op = "not_contains".into();
     assert!(priority::term(&q).is_none());
@@ -452,6 +456,7 @@ fn hybrid_keeps_unindexed_files_and_treats_input_as_data() {
 
 #[test]
 fn index_matches_direct_scan_and_refreshes_changes_without_stale_results() {
+    let _guard = crate::matcher::content::local::TEST_INDEX.lock().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("files");
     fs::create_dir(&root).unwrap();
@@ -567,4 +572,56 @@ fn desktop_formats() {
         assert_eq!(rows.len(), 11);
         assert_eq!(done["reused"], i * 11);
     }
+}
+
+#[test]
+#[ignore = "TAPP_MODEL must point to the official optional multilingual model"]
+fn semantic_scan_reuses_vectors_and_refreshes_edited_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("fixtures");
+    fs::create_dir(&root).unwrap();
+    let pack = PathBuf::from(std::env::var_os("TAPP_MODEL").unwrap());
+    crate::matcher::content::semantic::install(
+        &pack,
+        &dir.path().join("multilingual-v1.tappmodel"),
+    )
+    .unwrap();
+    let text = "Uçak bileti ve otel faturaları";
+    for i in 0..300 {
+        fs::write(
+            root.join(format!("{i}.txt")),
+            if i % 10 == 0 {
+                text
+            } else {
+                "How to prune fruit trees in winter"
+            },
+        )
+        .unwrap();
+    }
+    let mut q = request(&root, "seyahat masrafları");
+    q.rules[0].op = "semantic".to_string();
+    q.language = "tr".to_string();
+    q.local_index = true;
+    let db = dir.path().join("cache");
+    q.index_file = Some(db.clone());
+    for i in 0..2 {
+        let start = Instant::now();
+        let (rows, done) = collect(q.clone());
+        eprintln!("300 documents, pass {i} {:?}, {done}", start.elapsed());
+        assert_eq!(rows.len(), 30);
+        assert!(rows[0]["similarity"].as_f64().unwrap() > 0.27);
+        assert_eq!(rows[0]["previews"][0]["hit"], text);
+        assert_eq!(done["reused"], 300 * i);
+        let vectors: i64 = rusqlite::Connection::open(&db)
+            .unwrap()
+            .query_row("SELECT count(*) FROM passages_v1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(vectors, 300);
+    }
+    fs::write(root.join("0.txt"), "How to prune fruit trees in winter").unwrap();
+    assert_eq!(collect(q.clone()).0.len(), 29);
+    q.rules.push(rule("content", "not_contains", "otel"));
+    assert!(collect(q.clone()).0.is_empty());
+    q.any = true;
+    assert_eq!(collect(q).0.len(), 300);
 }
