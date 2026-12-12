@@ -9,21 +9,31 @@ const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http:
 for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'Event', 'MouseEvent', 'KeyboardEvent', 'localStorage']) {
   Object.defineProperty(globalThis, name, { configurable: true, value: dom.window[name] });
 }
+// jsdom exposes <dialog> but does not implement native modal behavior.
+window.HTMLDialogElement.prototype.showModal ??= function () { this.open = true; };
+window.HTMLDialogElement.prototype.close ??= function () { this.open = false; };
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const { createElement, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const calls = [];
-let receiveUpdate, revealError, chosenFolders, dialogError;
+Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+  writeText: async text => calls.push({ command: 'copy', text }),
+} });
+let receiveUpdate, revealError, chosenFolders, dialogError, locations;
 const { AppLayout } = loadComponents(fileURLToPath(new URL('../src/components/AppLayout.tsx', import.meta.url)), {
   '@tauri-apps/api/core': { invoke: async (command, args) => {
     calls.push({ command, args });
     if (command === 'home') return '/sample';
+    if (command === 'search_locations') return locations;
   } },
   '@tauri-apps/api/event': { listen: async (_name, listener) => {
     receiveUpdate = listener;
     return () => { receiveUpdate = undefined; };
   } },
-  '@tauri-apps/plugin-dialog': { open: async () => { if (dialogError) throw Error(dialogError); return chosenFolders; }, save: async () => null },
+  '@tauri-apps/plugin-dialog': {
+    open: async () => { if (dialogError) throw Error(dialogError); return chosenFolders; },
+    save: async () => '/sample/results.csv',
+  },
   '@tauri-apps/plugin-opener': { revealItemInDir: async path => {
     calls.push({ command: 'reveal', path });
     if (revealError) throw Error(revealError);
@@ -36,13 +46,65 @@ async function mount() {
   root = createRoot(container);
   await act(async () => root.render(createElement(AppLayout)));
 }
+async function unmount() {
+  await act(async () => root.unmount());
+  container.remove();
+}
 beforeEach(async () => {
   localStorage.clear();
   calls.length = 0;
   revealError = undefined;
   chosenFolders = ['/sample'];
+  locations = undefined;
   dialogError = undefined;
   await mount();
+});
+afterEach(unmount);
+
+test('the location picker refreshes drives, supports keyboard navigation and retains active rules', async () => {
+  const trigger = container.querySelector('.scope');
+  const pick = name => [...container.querySelectorAll('[role="menuitem"]')].find(item => item.querySelector('span')?.textContent === name);
+  locations = {
+    home: '/sample', documents: '/sample/Documents', downloads: null, desktop: null, available: ['/sample'],
+    volumes: [
+      {name: 'System', path: '/', startup: true, external: false},
+      {name: 'Data', path: '/local', startup: false, external: false},
+      {name: 'USB', path: '/portable', startup: false, external: true},
+    ],
+  };
+  await change(queryInput(), 'reports');
+  assert.equal(calls.some(call => call.command === 'search_locations'), false);
+  await press(trigger, 'ArrowDown');
+  assert.equal(document.activeElement.textContent, 'Choose folders…');
+  await press(document.activeElement, 'ArrowDown');
+  assert.equal(document.activeElement, pick('Startup disk'));
+  await press(document.activeElement, 'Escape');
+  assert.equal(document.activeElement, trigger);
+  for (const [name, paths] of [
+    ['Entire computer', ['/', '/local', '/portable']], ['All local disks', ['/', '/local']],
+    ['External drives', ['/portable']], ['Documents', ['/sample/Documents']],
+  ]) {
+    await click(trigger);
+    await click(pick(name));
+    assert.deepEqual(JSON.parse(localStorage.getItem('myfind-roots')), paths);
+    assert.equal(document.activeElement, queryInput());
+  }
+  locations.volumes.pop();
+  await click(trigger);
+  assert.equal(pick('External drives'), undefined);
+  assert.equal(searches().length, 0);
+  await click(pick('Data'));
+  await press(queryInput(), 'Enter');
+  assert.deepEqual(lastSearch().query.roots, ['/local']);
+  assert.equal(lastSearch().query.rules[0].value, 'reports');
+});
+
+test('location menu offers the system folder picker even if volume discovery fails', async () => {
+  await click(container.querySelector('.scope'));
+  chosenFolders = ['/pics', '/music'];
+  await click(button('Choose folders…'));
+  await click(button('Search'));
+  assert.deepEqual(lastSearch().query.roots, chosenFolders);
 });
 
 test('search folders can be replaced, extended, removed and restored after restart', async () => {
@@ -54,7 +116,8 @@ test('search folders can be replaced, extended, removed and restored after resta
   assert.deepEqual(lastSearch().query.roots, ['/projects/one', '/projects/two']);
   await results([]);
   await click(container.querySelector('[aria-label="Remove search folder /projects/one"]'));
-  await act(async () => root.unmount()); container.remove(); await mount();
+  await unmount();
+  await mount();
   await click(button('Search'));
   assert.deepEqual(lastSearch().query.roots, ['/projects/two']);
 });
@@ -70,7 +133,8 @@ test('favorites stop at ten, deduplicate Windows paths, persist and choose a sea
   chosenFolders = 'c:\\projects\\folder0\\';
   await click(button('Add favorite…'));
   assert.equal(JSON.parse(localStorage.getItem('myfind-favorites')).length, 9);
-  await act(async () => root.unmount()); container.remove(); await mount();
+  await unmount();
+  await mount();
   await click(button('Folder2'));
   await click(button('Search'));
   assert.deepEqual(lastSearch().query.roots, ['C:\\Projects\\Folder2']);
@@ -89,6 +153,20 @@ test('recent folders are unique, newest first, limited to ten and clearable', as
   assert.deepEqual(JSON.parse(localStorage.getItem('myfind-recent')), []);
 });
 
+test('folder shortcuts can expand the search scope or replace it with every favorite', async () => {
+  for (const path of ['/projects/one', '/projects/two']) {
+    chosenFolders = path;
+    await click(button('Add favorite…'));
+  }
+  await click(button('Also search /projects/two'));
+  await click(button('Search'));
+  assert.deepEqual(lastSearch().query.roots, ['/sample', '/projects/two']);
+  await results([]);
+  await click(button('Use all favorites'));
+  await click(button('Search'));
+  assert.deepEqual(lastSearch().query.roots, ['/projects/one', '/projects/two']);
+});
+
 test('cancelled and failed folder dialogs preserve the current search location', async () => {
   chosenFolders = null; await click(button('Choose folder…'));
   dialogError = 'Folder picker unavailable'; await click(button('Choose folder…'));
@@ -98,7 +176,7 @@ test('cancelled and failed folder dialogs preserve the current search location',
 });
 
 test('invalid persisted folder data falls back without breaking startup', async () => {
-  await act(async () => root.unmount()); container.remove();
+  await unmount();
   localStorage.setItem('myfind-roots', '{');
   localStorage.setItem('myfind-favorites', '{"invalid":true}');
   localStorage.setItem('myfind-recent', '[null,42,""]');
@@ -107,7 +185,6 @@ test('invalid persisted folder data falls back without breaking startup', async 
 });
 
 test('result actions open, copy, favorite a containing folder and change scope', async () => {
-  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => calls.push({ command: 'copy', text }) } });
   await click(button('Search')); await results([makeRow(1)]);
   await click(container.querySelector('.row'));
   await click(button('Open')); assert.equal(calls.at(-1).command, 'open_item');
@@ -127,9 +204,9 @@ test('result filtering, density, keyboard navigation and context actions work to
   await click(container.querySelector('[aria-label="Compact rows"]'));
   assert.equal(container.querySelector('.row').style.height, '38px');
   const viewport = container.querySelector('.scroll');
-  await act(async () => viewport.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })));
+  await press(viewport, 'ArrowDown');
   assert.match(container.querySelector('.details h3').textContent, /002/);
-  await act(async () => viewport.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+  await press(viewport, 'Enter');
   assert.equal(calls.at(-1).args.path, '/sample/file-2.pdf');
   await click(container.querySelector('[aria-label="Show details"]'));
   const row = container.querySelector('.row');
@@ -141,23 +218,82 @@ test('result filtering, density, keyboard navigation and context actions work to
   assert.equal(container.querySelectorAll('.row').length, 1);
 });
 
+test('keyboard actions target the selected file and Escape returns focus from its menu', async () => {
+  await click(button('Search'));
+  await results([makeRow(1), makeRow(2)]);
+  await press(container.querySelector('.scroll'), 'End');
+  const selected = container.querySelector('.row.selected');
+  assert.equal(document.activeElement, selected);
+  await press(selected, 'Enter', { metaKey: true });
+  assert.deepEqual(calls.at(-1), { command: 'reveal', path: '/sample/file-2.pdf' });
+  await press(selected, 'c', { ctrlKey: true });
+  assert.deepEqual(calls.at(-1), { command: 'copy', text: '/sample/file-2.pdf' });
+  await press(selected, 'F10', { shiftKey: true });
+  const menu = container.querySelector('[aria-label="File actions"]');
+  assert.equal(document.activeElement, button('Open', menu));
+  await press(document.activeElement, 'ArrowDown');
+  assert.equal(document.activeElement, button('Reveal in folder', menu));
+  await press(document.activeElement, 'Escape');
+  assert.equal(menu.isConnected, false);
+  assert.equal(document.activeElement, selected);
+});
+
+test('export respects the result filter and a filter with no matches can be cleared', async () => {
+  await click(button('Search'));
+  await results([makeRow(1), makeRow(2)]);
+  const filter = container.querySelector('[aria-label="Filter results"]');
+  await change(filter, 'file-2');
+  await click(button('Export'));
+  assert.deepEqual(calls.at(-1), { command: 'export_csv', args: { path: '/sample/results.csv', rows: [makeRow(2)] } });
+  await change(filter, 'missing');
+  assert.equal(button('Export').disabled, true);
+  await click(button('Clear filter'));
+  assert.equal(filter.value, '');
+  assert.equal(container.querySelectorAll('.row').length, 2);
+  assert.equal(searches().length, 1);
+});
+
+test('changing criteria flags old results until the search is run again', async () => {
+  await change(queryInput(), 'PDF files');
+  await click(button('Search'));
+  await results([makeRow(1)]);
+  const stale = /Showing previous results/;
+  assert.doesNotMatch(container.textContent, stale);
+  await change(queryInput(), 'images');
+  assert.match(container.textContent, stale);
+  assert.match(container.querySelector('.row').textContent, /file-001/);
+  await click(button('Update results'));
+  assert.equal(lastSearch().query.rules[0].op, 'regex');
+  await results([]);
+  assert.doesNotMatch(container.textContent, stale);
+  assert.match(container.textContent, /No matches found/);
+});
+
 test('fast searches report indexed coverage after changing search mode', async () => {
   await change(container.querySelector('[aria-label="Search mode"]'), 'fast');
   await click(button('Search')); await results([]);
   assert.match(container.querySelector('footer').textContent, /Indexed coverage only/);
 });
-afterEach(async () => {
-  await act(async () => root.unmount());
-  container.remove();
-});
-const button = name => {
-  const found = [...container.querySelectorAll('button')].find(b => b.textContent.trim() === name);
+
+const button = (name, within = container) => {
+  const found = [...within.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === name || b.textContent.trim() === name);
   assert.ok(found, `Button missing: ${name}`);
   return found;
 };
-const queryInput = () => container.querySelector('.searchbox input');
+const queryInput = () => container.querySelector('[aria-label="Search query"]');
+const ruleControl = (name, index = 1) => container.querySelector(`[aria-label="Rule ${index}"] [aria-label="${name}"]`);
+const searchOption = name => {
+  const label = [...container.querySelectorAll('.options label')].find(el => el.textContent.trim() === name);
+  assert.ok(label, 'Missing search option ' + name);
+  return label.querySelector('input');
+};
 async function click(element) {
-  await act(async () => element.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+  await act(async () => element.click());
+}
+async function press(element, key, options = {}) {
+  await act(async () => {
+    element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...options }));
+  });
 }
 async function change(element, value) {
   await act(async () => {
@@ -166,7 +302,8 @@ async function change(element, value) {
     element.dispatchEvent(new Event(element.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
   });
 }
-const lastSearch = () => calls.filter(c => c.command === 'search').at(-1).args;
+const searches = () => calls.filter(c => c.command === 'search');
+const lastSearch = () => searches().at(-1).args;
 async function importPack(pack) {
   const input = container.querySelector('input[type=file]');
   Object.defineProperty(input, 'files', { configurable: true, value: [{ text: async () => JSON.stringify(pack) }] });
@@ -190,21 +327,565 @@ test('rules can be opened, added and collapsed before any query', async () => {
   await change(container.querySelector('[aria-label="Value"]'), 'report');
   await click(button('Rules (1)'));
   assert.equal(container.querySelector('.rules'), null);
-  assert.equal(container.querySelectorAll('.chips button').length, 1);
+  assert.equal(container.querySelectorAll('.rule-chip').length, 1);
+  assert.match(container.querySelector('.rule-chip-edit').textContent, /Name contains .*report/);
   await click(button('Search'));
   assert.deepEqual(lastSearch().query.rules, [{ field: 'name', op: 'contains', value: 'report' }]);
 });
 
-test('editing or clearing an interpreted query replaces the previous search criteria', async () => {
+test('typing and clearing update the visible rules before the search runs', async () => {
   await change(queryInput(), 'PDF files');
-  await click(button('Interpret'));
+  assert.match(container.querySelector('.rule-chip-edit').textContent, /Extension is .*pdf/);
+  await click(button('Rules (1)'));
+  assert.equal(container.querySelector('[aria-label="Value"]').value, 'pdf');
+  await click(button('Rules (1)'));
   await change(queryInput(), 'images');
+  assert.equal(container.querySelector('.rule-chip-edit').textContent, 'Image files');
+  assert.equal(searches().length, 0);
   await click(button('Search'));
   assert.deepEqual(lastSearch().query.rules, [{ field: 'extension', op: 'regex', value: '^(jpg|jpeg|png|gif|webp|heic|tiff|svg)$' }]);
   await results([]);
-  await change(queryInput(), '');
+  await click(button('Clear query'));
+  assert.equal(container.querySelector('.chips'), null);
+  assert.equal(document.activeElement, queryInput());
   await click(button('Search'));
   assert.deepEqual(lastSearch().query.rules, []);
+});
+
+test('Enter runs once from a query or rule input and ignores IME composition', async () => {
+  await change(queryInput(), '東京');
+  await press(queryInput(), 'Enter', { isComposing: true });
+  assert.equal(searches().length, 0);
+  await press(queryInput(), 'Enter');
+  await press(queryInput(), 'Enter');
+  assert.equal(searches().length, 1);
+  assert.deepEqual(lastSearch().query.rules, [{ field: 'name', op: 'contains', value: '東京' }]);
+  await results([]);
+  await click(button('Rules (1)'));
+  const input = container.querySelector('[aria-label="Value"]');
+  await change(input, '東京駅');
+  await press(input, 'Enter', { isComposing: true });
+  assert.equal(searches().length, 1);
+  await press(input, 'Enter');
+  assert.equal(searches().length, 2);
+  assert.equal(lastSearch().query.rules[0].value, '東京駅');
+});
+
+test('Down Arrow moves from either search box to the first visible result in the current sort order', async () => {
+  await change(queryInput(), 'file');
+  await press(queryInput(), 'Enter');
+  await results([makeRow(10), makeRow(2)]);
+  await press(queryInput(), 'ArrowDown');
+  assert.match(document.activeElement.textContent, /file-002/);
+  await press(window, 'f', { metaKey: true });
+  await press(queryInput(), 'ArrowDown');
+  assert.match(document.activeElement.textContent, /file-002/);
+  const filter = container.querySelector('[aria-label="Filter results"]');
+  await change(filter, '010');
+  await press(filter, 'ArrowDown');
+  assert.match(document.activeElement.textContent, /file-010/);
+  await press(document.activeElement, 'Enter', { ctrlKey: true });
+  assert.equal(calls.at(-1).path, '/sample/file-10.pdf');
+});
+
+test('a relative date chip preserves both boundaries and removes only that interval', async () => {
+  await change(queryInput(), 'PDFs modified last month "annual"');
+  assert.equal(container.querySelectorAll('.rule-chip').length, 3);
+  await click(button('Modified last month'));
+  assert.equal(container.querySelectorAll('[aria-label="Date"]').length, 2);
+  await change(container.querySelector('[aria-label="Match rules"]'), 'any');
+  await click(button('Rules (4)'));
+  assert.equal(container.querySelectorAll('.rule-chip').length, 4);
+  await click(button('Rules (4)'));
+  await change(container.querySelector('[aria-label="Match rules"]'), 'all');
+  await click(button('Rules (4)'));
+  await click(container.querySelector('[aria-label="Remove rule Modified last month"]'));
+  await press(queryInput(), 'Enter');
+  assert.deepEqual(lastSearch().query.rules, [
+    { field: 'extension', op: 'equals', value: 'pdf' },
+    { field: 'name', op: 'contains', value: 'annual' },
+  ]);
+});
+
+test('kind offers common values and still supports pattern matching', async () => {
+  await change(container.querySelector('[aria-label="Add quick filter"]'), 'folders');
+  await click(button('Rules (1)'));
+  assert.equal(container.querySelector('select[aria-label="Value"]').value, 'folder');
+  await change(container.querySelector('[aria-label="Operator"]'), 'regex');
+  await change(container.querySelector('input[aria-label="Value"]'), 'file|symlink');
+  await click(button('Search'));
+  assert.deepEqual(lastSearch().query.rules, [{field: 'kind', op: 'regex', value: 'file|symlink'}]);
+});
+
+test('inserting a rule preserves surrounding filters and updates guidance for the focused control', async () => {
+  await click(button('Rules (0)'));
+  await click(button('Add rule'));
+  await change(ruleControl('Attribute'), 'stem');
+  await change(ruleControl('Operator'), 'words');
+  await change(ruleControl('Value'), 'year end');
+  await click(button('Add rule'));
+  await change(ruleControl('Attribute', 2), 'category');
+  assert.deepEqual([...ruleControl('Value', 2).options].map(option => option.value),
+    ['image', 'video', 'audio', 'document', 'spreadsheet', 'presentation', 'archive', 'code', 'other']);
+  await change(ruleControl('Value', 2), 'spreadsheet');
+  await click(button('Insert rule after rule 1'));
+  assert.equal(document.activeElement, ruleControl('Attribute', 2));
+  await change(ruleControl('Attribute', 2), 'folder');
+  await change(ruleControl('Operator', 2), 'starts_any');
+  await change(ruleControl('Value', 2), 'Finance, Accounting');
+  assert.match(container.querySelector('.rule-guide').textContent, /commas/);
+  await act(async () => ruleControl('Value').focus());
+  assert.match(container.querySelector('.rule-guide').textContent, /whole words/);
+  await click(button('Rules (3)'));
+  assert.match(container.querySelector('.chips').textContent, /spreadsheet/);
+  await click(button('Search'));
+  assert.deepEqual(lastSearch().query.rules, [
+    { field: 'stem', op: 'words', value: 'year end' },
+    { field: 'folder', op: 'starts_any', value: 'Finance, Accounting' },
+    { field: 'category', op: 'equals', value: 'spreadsheet' },
+  ]);
+});
+
+test('list and word operators require at least one term before searching or saving', async () => {
+  await change(queryInput(), 'PDF files');
+  await click(button('Rules (1)'));
+  await click(button('Add rule'));
+  for (const op of ['contains_all', 'words', 'contains_any', 'starts_any', 'ends_any', 'equals_any']) {
+    await change(ruleControl('Operator', 2), op);
+    await change(ruleControl('Value', 2), op.endsWith('_any') ? ' , , ' : '  ');
+    await click(button('Search'));
+    assert.equal(searches().length, 0, op);
+    assert.match(container.querySelector('footer').textContent, /rule 2/i);
+    assert.equal(document.activeElement, ruleControl('Value', 2));
+    await click(button('Save as filter'));
+    assert.equal(container.querySelector('dialog[open]'), null, op);
+  }
+  await change(ruleControl('Operator', 2), 'not_regex');
+  await change(ruleControl('Value', 2), '^draft');
+  await click(button('Search'));
+  assert.deepEqual(lastSearch().query.rules[1], { field: 'name', op: 'not_regex', value: '^draft' });
+});
+
+test('folder size calculations temporarily require a thorough scan and numeric settings respect their limits', async () => {
+  const mode = container.querySelector('[aria-label="Search mode"]');
+  await change(mode, 'fast');
+  await click(button('Rules (0)'));
+  const options = button('Search options');
+  assert.equal(options.getAttribute('aria-expanded'), 'false');
+  await click(options);
+  assert.equal(searchOption('Ignore accents').checked, false);
+  await click(searchOption('Calculate folder sizes'));
+  assert.equal(mode.value, 'thorough');
+  assert.equal(mode.disabled, true);
+  await change(searchOption('Depth'), '1001');
+  await change(searchOption('Result limit'), '0');
+  await click(options);
+  assert.match(options.textContent, /Calculate folder sizes/);
+  await click(button('Search'));
+  assert.equal(lastSearch().query.mode, 'thorough');
+  assert.equal(lastSearch().query.calculate_folder_sizes, true);
+  assert.equal(lastSearch().query.max_depth, 1000);
+  assert.equal(lastSearch().query.result_limit, 1);
+  await results([]);
+  await click(options);
+  await click(searchOption('Calculate folder sizes'));
+  await change(searchOption('Result limit'), '50001');
+  assert.equal(mode.disabled, false);
+  assert.equal(mode.value, 'fast');
+  await click(button('Search'));
+  assert.equal(lastSearch().query.mode, 'fast');
+  assert.equal(lastSearch().query.calculate_folder_sizes, false);
+  assert.equal(lastSearch().query.result_limit, 50000);
+});
+
+test('a negative size blocks the search but zero bytes is a valid size', async () => {
+  await change(container.querySelector('[aria-label="Add quick filter"]'), 'large');
+  await click(button('Rules (1)'));
+  await change(ruleControl('Operator'), 'equals');
+  await change(ruleControl('Value'), '-1');
+  await click(button('Search'));
+  assert.equal(searches().length, 0);
+  assert.match(container.querySelector('footer').textContent, /rule 1/i);
+  await change(ruleControl('Value'), '0');
+  await click(button('Search'));
+  assert.deepEqual(lastSearch().query.rules, [{ field: 'size', op: 'equals', value: '0' }]);
+});
+
+test('Today and Yesterday presets set local midnight on the focused date rule only', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 0, 1, 9, 15).getTime() });
+  await click(button('Rules (0)'));
+  await click(button('Add rule'));
+  await change(ruleControl('Attribute'), 'modified');
+  await click(button('Yesterday'));
+  assert.equal(ruleControl('Date').value, '2025-12-31T00:00');
+  await click(button('Add rule'));
+  await change(ruleControl('Attribute', 2), 'modified');
+  await change(ruleControl('Operator', 2), 'before');
+  await click(button('Today'));
+  assert.equal(ruleControl('Date', 2).value, '2026-01-01T00:00');
+  assert.equal(document.activeElement, ruleControl('Date', 2));
+  t.mock.timers.tick(86400000);
+  await click(button('Search'));
+  assert.deepEqual(lastSearch().query.rules, [
+    { field: 'modified', op: 'after', value: String(new Date(2025, 11, 31).getTime()) },
+    { field: 'modified', op: 'before', value: String(new Date(2026, 0, 1).getTime()) },
+  ]);
+});
+
+test('repeated searches refresh relative dates while an edited preset stays fixed', async t => {
+  const start = new Date(2026, 9, 30, 11).getTime();
+  t.mock.timers.enable({ apis: ['Date'], now: start });
+  await change(queryInput(), 'modified last week');
+  await click(button('Search'));
+  await results([makeRow(1)]);
+  t.mock.timers.tick(60_000);
+  await click(button('Search'));
+  assert.equal(Number(lastSearch().query.rules[1].value), start + 60_000);
+  await results([makeRow(2)]);
+  assert.doesNotMatch(container.textContent, /Showing previous results/);
+  await click(button('New search'));
+  await click(container.querySelector('.preset.week'));
+  await click(button('Search'));
+  const first = Number(lastSearch().query.rules[0].value);
+  await results([]);
+  t.mock.timers.tick(60_000);
+  await click(button('Search'));
+  assert.equal(Number(lastSearch().query.rules[0].value), first + 60_000);
+  await results([]);
+  await click(button('Modified in the last 7 days'));
+  const fixed = '2026-10-12T09:20';
+  await change(container.querySelector('[aria-label="Date"]'), fixed);
+  t.mock.timers.tick(60_000);
+  await click(button('Search'));
+  assert.equal(Number(lastSearch().query.rules[0].value), new Date(fixed).getTime());
+});
+
+test('editing an interpreted rule preserves it through collapse, new text and individual removal', async () => {
+  await change(queryInput(), 'PDF files');
+  await click(container.querySelector('.rule-chip-edit'));
+  const value = container.querySelector('[aria-label="Value"]');
+  assert.equal(document.activeElement, value);
+  await change(value, 'docx');
+  assert.equal(queryInput().value, '');
+  await click(button('Rules (1)'));
+  await change(queryInput(), 'budget');
+  await change(queryInput(), 'invoice');
+  assert.equal(container.querySelectorAll('.rule-chip').length, 2);
+  await click(button('Search'));
+  const extension = { field: 'extension', op: 'equals', value: 'docx' };
+  assert.deepEqual(lastSearch().query.rules.find(r => r.field === 'extension'), extension);
+  assert.deepEqual(lastSearch().query.rules.find(r => r.field === 'name'), { field: 'name', op: 'contains', value: 'invoice' });
+  await results([]);
+  await click(container.querySelector('.chips [aria-label^="Remove rule Name"]'));
+  assert.equal(container.querySelectorAll('.rule-chip').length, 1);
+  await click(button('Search'));
+  assert.deepEqual(lastSearch().query.rules, [extension]);
+});
+
+test('quick searches and filters build editable rules and Clear all removes both typed and manual criteria', async () => {
+  const pdf = container.querySelector('.preset.pdf');
+  await click(pdf);
+  assert.equal(pdf.getAttribute('aria-pressed'), 'true');
+  await click(pdf);
+  assert.equal(pdf.getAttribute('aria-pressed'), 'false');
+  assert.equal(container.querySelector('.chips'), null);
+  await click(pdf);
+  await change(container.querySelector('[aria-label="Add quick filter"]'), 'large');
+  assert.equal(searches().length, 0);
+  assert.match(container.querySelector('.chips').textContent, /100 MB/);
+  await click(container.querySelectorAll('.rule-chip-edit')[1]);
+  const size = container.querySelector('.rule-size input');
+  assert.equal(document.activeElement, size);
+  assert.equal(size.value, '100');
+  assert.equal(container.querySelector('[aria-label="Size unit"]').value, 'MB');
+  await change(size, '1.5');
+  await change(container.querySelector('[aria-label="Size unit"]'), 'GB');
+  await click(button('Rules (2)'));
+  await click(button('Search'));
+  assert.deepEqual(lastSearch().query.rules, [
+    { field: 'extension', op: 'equals', value: 'pdf' },
+    { field: 'size', op: 'greater', value: '1500000000' },
+  ]);
+  await results([]);
+  await change(queryInput(), 'annual');
+  await click(button('Clear all'));
+  assert.equal(queryInput().value, '');
+  assert.equal(container.querySelector('.chips'), null);
+  await click(button('Search'));
+  assert.deepEqual(lastSearch().query.rules, []);
+});
+
+test('extension presets replace incompatible choices for all rules and combine for any rule', async () => {
+  const quick = container.querySelector('[aria-label="Add quick filter"]');
+  await change(queryInput(), 'PDFs larger than 2 MB');
+  await change(quick, 'images');
+  await change(quick, 'images');
+  assert.equal(container.querySelectorAll('.rule-chip').length, 2);
+  assert.match(container.querySelector('.chips').textContent, /Image files/);
+  await click(button('Rules (2)'));
+  await change(container.querySelector('[aria-label="Match rules"]'), 'any');
+  await click(button('Rules (2)'));
+  await change(quick, 'pdf');
+  assert.equal(container.querySelectorAll('.rule-chip').length, 3);
+  await click(container.querySelector('.chips [aria-label^="Remove rule Size"]'));
+  await click(button('Search'));
+  assert.equal(lastSearch().query.any, true);
+  assert.deepEqual(lastSearch().query.rules.map(r => r.op), ['regex', 'equals']);
+});
+
+const customOptions = () => [...container.querySelectorAll('[aria-label="Add quick filter"] optgroup[label="Custom filters"] option')];
+async function nameFilter(name) {
+  await click(button('Save as filter'));
+  const dialog = container.querySelector('dialog[open]');
+  assert.match(dialog.textContent, /Filter name/);
+  await change(dialog.querySelector('input'), name);
+  return dialog;
+}
+async function saveFilter(name) {
+  const dialog = await nameFilter(name);
+  await click(button('Save', dialog));
+  assert.equal(container.querySelector('dialog[open]'), null);
+}
+
+test('a saved rolling period remains a single rule, clamps to month end and advances on every run', async t => {
+  const may = new Date(2024, 4, 31, 15, 27, 12, 345).getTime();
+  t.mock.timers.enable({ apis: ['Date'], now: may });
+  await click(button('Rules (0)'));
+  await click(button('Add rule'));
+  await change(ruleControl('Attribute'), 'accessed');
+  await change(ruleControl('Operator'), 'within');
+  assert.equal(ruleControl('Value').value, '7');
+  assert.equal(ruleControl('Time unit').value, 'days');
+  assert.deepEqual([...ruleControl('Time unit').options].map(option => option.value),
+    ['hours', 'days', 'weeks', 'months', 'years']);
+  await change(ruleControl('Value'), '1200');
+  assert.equal(ruleControl('Value').value, '1000');
+  await change(ruleControl('Value'), '3');
+  await change(ruleControl('Time unit'), 'months');
+  await change(container.querySelector('[aria-label="Match rules"]'), 'any');
+  await saveFilter('Last quarter');
+  const [filter] = JSON.parse(localStorage.getItem('myfind-custom-filters'));
+  assert.deepEqual(filter.rules, [{ field: 'accessed', op: 'within', value: '3 months' }]);
+  await unmount();
+  await mount();
+  await click(button('Last quarter'));
+  assert.match(container.querySelector('.chips').textContent, /Accessed in the last 3 months/);
+  await click(button('Search'));
+  const february = new Date(2024, 1, 29, 15, 27, 12, 345).getTime();
+  assert.equal(lastSearch().query.any, true);
+  assert.deepEqual(lastSearch().query.rules, [{ field: 'accessed', op: 'within', value: february + ',' + may }]);
+  await results([makeRow(1)]);
+  const june = new Date(2024, 5, 1, 8).getTime();
+  t.mock.timers.tick(june - may);
+  await click(button('Search'));
+  const march = new Date(2024, 2, 1, 8).getTime();
+  assert.deepEqual(lastSearch().query.rules, [{ field: 'accessed', op: 'within', value: march + ',' + june }]);
+  await results([makeRow(1)]);
+  assert.doesNotMatch(container.textContent, /Showing previous results/);
+});
+
+test('legacy custom filters keep their rules and use defaults for new settings', async () => {
+  await unmount();
+  const legacy = {
+    name: 'Work in progress', rules: [{ field: 'name', op: 'starts', value: 'draft' }],
+    any: false, sensitive: true, hidden: true, packages: false, depth: 5,
+  };
+  localStorage.setItem('myfind-custom-filters', JSON.stringify([legacy]));
+  await mount();
+  await click(button('Work in progress'));
+  await click(button('Search'));
+  assert.deepEqual(lastSearch().query, {
+    roots: ['/sample'], rules: legacy.rules, mode: 'hybrid', language: 'en', any: false, hidden: true,
+    packages: false, case_sensitive: true, max_depth: 5, diacritics_sensitive: true, include_trash: false,
+    calculate_folder_sizes: false, result_limit: 50000,
+  });
+});
+
+test('custom filters restore typed and manual rules in another folder without changing the current mode or language', async () => {
+  await click(button('Rules (0)'));
+  assert.equal(button('Save as filter').disabled, true);
+  await click(button('Rules (0)'));
+  await change(queryInput(), 'PDFs');
+  await change(container.querySelector('[aria-label="Add quick filter"]'), 'large');
+  await click(button('Rules (2)'));
+  await change(container.querySelector('[aria-label="Match rules"]'), 'any');
+  await click(button('Search options'));
+  for (const option of ['Hidden items', 'Package contents', 'Case sensitive', 'Ignore accents', 'Include trash']) {
+    await click(searchOption(option));
+  }
+  await change(searchOption('Depth'), '4');
+  await change(searchOption('Result limit'), '80');
+  await saveFilter('Review files');
+  const saved = localStorage.getItem('myfind-custom-filters');
+  assert.ok(saved);
+  await unmount();
+  await mount();
+  chosenFolders = ['/other'];
+  await click(button('Choose folder…'));
+  await change(container.querySelector('[aria-label="Search mode"]'), 'thorough');
+  await change(container.querySelector('[aria-label="Search language"]'), 'tr');
+  assert.deepEqual(customOptions().map(o => o.textContent), ['Review files']);
+  await change(container.querySelector('[aria-label="Add quick filter"]'), customOptions()[0].value);
+  assert.equal(queryInput().value, '');
+  assert.equal(container.querySelector('[aria-label="Search language"]').value, 'tr');
+  if (!container.querySelector('.rules')) await click(button('Rules (2)'));
+  await change(container.querySelector('[aria-label="Value"]'), 'docx');
+  assert.equal(localStorage.getItem('myfind-custom-filters'), saved);
+  await click(button('Clear all'));
+  await click(button('Review files', container.querySelector('aside')));
+  assert.equal(searches().length, 0);
+  await click(button('Search'));
+  assert.deepEqual(lastSearch().query, {
+    roots: ['/other'], mode: 'thorough', any: true, hidden: true, packages: true, case_sensitive: true, max_depth: 4,
+    language: 'tr', diacritics_sensitive: false, include_trash: true, calculate_folder_sizes: false, result_limit: 80,
+    rules: [
+      { field: 'extension', op: 'equals', value: 'pdf' },
+      { field: 'size', op: 'greater', value: '100000000' },
+    ],
+  });
+});
+
+test('applying a custom filter to an existing query lets the user cancel, add or replace rules', async () => {
+  await change(queryInput(), 'PDFs');
+  await click(button('Rules (1)'));
+  await saveFilter('Just PDFs');
+  await click(button('Clear all'));
+  await change(queryInput(), 'budget');
+  const apply = async action => {
+    await click(button('Just PDFs'));
+    await click(button(action, container.querySelector('dialog[open]')));
+    assert.equal(container.querySelector('dialog[open]'), null);
+  };
+  await apply('Cancel');
+  assert.equal(queryInput().value, 'budget');
+  assert.ok(button('Rules (1)'));
+  await apply('Add to rules');
+  assert.equal(searches().length, 0);
+  await click(button('Search'));
+  const pdf = { field: 'extension', op: 'equals', value: 'pdf' };
+  assert.deepEqual(lastSearch().query.rules, [{ field: 'name', op: 'contains', value: 'budget' }, pdf]);
+  await results([]);
+  await apply('Replace rules');
+  assert.equal(queryInput().value, '');
+  assert.equal(searches().length, 1);
+  await click(button('Search'));
+  assert.deepEqual(lastSearch().query.rules, [pdf]);
+});
+
+test('custom filter names ignore case and outer whitespace, and replacing or deleting requires confirmation', async () => {
+  await change(queryInput(), 'original');
+  await click(button('Rules (1)'));
+  await saveFilter('Reports');
+  const initial = localStorage.getItem('myfind-custom-filters');
+  await click(button('Clear all'));
+  await change(queryInput(), 'updated');
+  await click(button('Rules (1)'));
+  const duplicate = await nameFilter('  REPORTS  ');
+  assert.ok(button('Replace filter', duplicate));
+  assert.equal(localStorage.getItem('myfind-custom-filters'), initial);
+  await click(button('Cancel', duplicate));
+  assert.equal(localStorage.getItem('myfind-custom-filters'), initial);
+  const replacing = await nameFilter('  REPORTS  ');
+  await click(button('Replace filter', replacing));
+  await unmount();
+  await mount();
+  assert.equal(customOptions().length, 1);
+  const name = customOptions()[0].textContent;
+  assert.equal(name.toLowerCase(), 'reports');
+  await click(button(name, container.querySelector('aside')));
+  assert.equal(searches().length, 0);
+  await click(button('Search'));
+  assert.deepEqual(lastSearch().query.rules, [{ field: 'name', op: 'contains', value: 'updated' }]);
+  await results([]);
+  await click(button('Remove filter ' + name));
+  await click(button('Cancel', container.querySelector('dialog[open]')));
+  assert.equal(customOptions().length, 1);
+  await click(button('Remove filter ' + name));
+  await click(button('Delete filter', container.querySelector('dialog[open]')));
+  await unmount();
+  await mount();
+  assert.equal(customOptions().length, 0);
+  assert.doesNotMatch(container.querySelector('aside').textContent, /reports/i);
+  assert.equal(searches().length, 1);
+});
+
+for (const kind of ['custom filter', 'saved search']) {
+  test('last month in a ' + kind + ' is evaluated at run time, including when saved before the first search', async t => {
+    const march = new Date(2026, 2, 31, 12).getTime();
+    t.mock.timers.enable({ apis: ['Date'], now: march });
+    await change(queryInput(), 'created last month');
+    if (kind === 'custom filter') {
+      await click(button('Rules (2)'));
+      await saveFilter('Monthly review');
+    } else {
+      await click(button('Save search'));
+      await change(container.querySelector('dialog[open] input'), 'Monthly review');
+      await click(button('Save'));
+    }
+    await unmount();
+    await mount();
+    await click(button('Monthly review', container.querySelector('aside')));
+    assert.equal(searches().length, 0);
+    t.mock.timers.tick(new Date(2026, 3, 1, 12).getTime() - march);
+    await click(button('Search'));
+    assert.deepEqual(lastSearch().query.rules, [
+      { field: 'created', op: 'after', value: String(new Date(2026, 2, 1).getTime() - 1) },
+      { field: 'created', op: 'before', value: String(new Date(2026, 3, 1).getTime()) },
+    ]);
+  });
+}
+
+test('a search saved before the first run restores its scope, rules, language and options after restart', async () => {
+  chosenFolders = ['/work', '/archive'];
+  await click(button('Choose folder…'));
+  await change(container.querySelector('[aria-label="Search language"]'), 'de');
+  await change(container.querySelector('[aria-label="Search mode"]'), 'thorough');
+  await change(queryInput(), 'PDF-Dateien über 4 MB');
+  await click(button('Rules (2)'));
+  await change(container.querySelector('[aria-label="Match rules"]'), 'any');
+  await click(button('Search options'));
+  for (const option of ['Hidden items', 'Package contents', 'Case sensitive', 'Ignore accents', 'Include trash', 'Calculate folder sizes']) {
+    await click(searchOption(option));
+  }
+  await change(searchOption('Depth'), '7');
+  await change(searchOption('Result limit'), '1000');
+  await click(button('Save search'));
+  const name = container.querySelector('dialog[open] input');
+  await change(name, '  ');
+  assert.equal(button('Save').disabled, true);
+  await change(name, 'Big documents');
+  await click(button('Save'));
+  assert.equal(container.querySelector('dialog[open]'), null);
+  assert.equal(searches().length, 0);
+  await unmount();
+  await mount();
+  await click(button('Use home folder'));
+  await click(button('Big documents'));
+  assert.equal(container.querySelector('[aria-label="Search language"]').value, 'de');
+  await click(button('Search'));
+  assert.deepEqual(lastSearch().query, {
+    roots: ['/work', '/archive'], mode: 'thorough', any: true, hidden: true, packages: true,
+    case_sensitive: true, max_depth: 7,
+    language: 'de', diacritics_sensitive: false, include_trash: true, calculate_folder_sizes: true, result_limit: 1000,
+    rules: [
+      { field: 'extension', op: 'equals', value: 'pdf' },
+      { field: 'size', op: 'greater', value: '4000000' },
+    ],
+  });
+});
+
+test('legacy saved searches restore stored rules without interpreting the display name', async () => {
+  await unmount();
+  const legacy = { name: 'Images', roots: ['/archive'], rules: [{ field: 'name', op: 'starts', value: 'IMG_' }] };
+  localStorage.setItem('myfind-saved', JSON.stringify([legacy]));
+  await mount();
+  await click(button('Images'));
+  await click(button('Search'));
+  assert.deepEqual(lastSearch().query, {
+    roots: legacy.roots, rules: legacy.rules, mode: 'hybrid', any: false, hidden: false, packages: false,
+    case_sensitive: false, max_depth: 100,
+    language: 'en', diacritics_sensitive: true, include_trash: false, calculate_folder_sizes: false, result_limit: 50000,
+  });
 });
 
 test('language packs import, parse and remain selectable after remount', async () => {
@@ -215,8 +896,7 @@ test('language packs import, parse and remain selectable after remount', async (
   await change(queryInput(), 'pdf');
   await click(button('Search'));
   assert.equal(lastSearch().query.rules[0].value, 'pdf');
-  await act(async () => root.unmount());
-  container.remove();
+  await unmount();
   await mount();
   const language = container.querySelector('[aria-label="Search language"]');
   assert.ok([...language.options].some(option => option.value === 'it'));
@@ -236,14 +916,36 @@ test('malformed regex imports report an error without persisting the pack', asyn
 });
 
 test('keyboard shortcuts and sidebar action focus the search input', async () => {
+  await change(queryInput(), 'notes');
   for (const modifier of ['ctrlKey', 'metaKey']) {
     queryInput().blur();
-    await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', [modifier]: true, bubbles: true, cancelable: true })));
+    await press(window, 'f', { [modifier]: true });
     assert.equal(document.activeElement, queryInput());
+    assert.deepEqual([queryInput().selectionStart, queryInput().selectionEnd], [0, 5]);
   }
+  await click(button('Search'));
+  await results([makeRow(1)]);
   queryInput().blur();
-  await click(button('Search files'));
+  await click(button('New search'));
   assert.equal(document.activeElement, queryInput());
+  assert.equal(queryInput().value, '');
+  assert.equal(container.querySelector('.row'), null);
+  assert.equal(container.querySelector('.chips'), null);
+});
+
+test('Escape clears a result filter before stopping a running search', async () => {
+  await click(button('Search'));
+  const id = lastSearch().id;
+  await act(async () => {
+    receiveUpdate({ payload: { id, event: { type: 'batch', rows: [makeRow(1)], scanned: 1, source: 'scan' } } });
+  });
+  const filter = container.querySelector('[aria-label="Filter results"]');
+  await change(filter, 'file-1');
+  await press(filter, 'Escape');
+  assert.equal(filter.value, '');
+  assert.equal(calls.some(c => c.command === 'cancel'), false);
+  await press(filter, 'Escape');
+  assert.equal(calls.at(-1).command, 'cancel');
 });
 
 test('results reveal on double-click and details remain beside the list', async () => {
@@ -262,7 +964,7 @@ test('results reveal on double-click and details remain beside the list', async 
   assert.equal(container.querySelector('.details'), null);
 });
 
-test('date editing preserves local time and accepts clearing the field', async () => {
+test('date editing preserves local time and a cleared date blocks an incomplete search', async () => {
   const originalTZ = process.env.TZ;
   try {
     for (const zone of ['Europe/Istanbul', 'America/New_York']) {
@@ -281,9 +983,10 @@ test('date editing preserves local time and accepts clearing the field', async (
       const input = container.querySelector('[aria-label="Date"]');
       await change(input, '');
       assert.equal(input.value, '');
+      const count = searches().length;
       await click(button('Search'));
-      assert.equal(lastSearch().query.rules[0].value, '');
-      await results([]);
+      assert.equal(searches().length, count);
+      assert.match(container.querySelector('footer').textContent, /rule 1/i);
     }
   } finally {
     if (originalTZ === undefined) delete process.env.TZ;

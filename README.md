@@ -1,14 +1,50 @@
-# Tapp Find 1.0
+# Tapp Find 1.1
 
 **File & Content Search**
 
-Formerly MyFind and Calico Sleuth. Version 1.0 adds a polished folder workspace, favorites, recent folders, and useful file actions. The calico cat icon and subtitle are unchanged. Content search is planned; the current app searches file names and metadata.
+Formerly MyFind and Calico Sleuth. [Version 1.1](docs/release-1.1.0.md) adds reusable filters, new ways to match filenames and dates, and shortcuts for searching whole disks. This version searches filenames and metadata. Document content search is planned.
 
 A local desktop file finder for macOS, Windows, and Linux. Built with Rust, Tauri 2, React, and TypeScript.
 
 ## Search
 
-Choose one or more folders, enter a filename or a supported natural-language request, click **Interpret**, review the rules, then **Search**. Rules support names, paths, extensions, file/folder/symlink kind, size in bytes, and created/modified/accessed dates. String operators include contains, excludes, exact, prefix, suffix, wildcards, and regular expressions. Rules combine with ALL or ANY.
+1. Choose a folder or keep the current one. Type a filename such as `annual report.pdf`, or try `PDFs modified last month`. The rules appear as you type.
+2. Press **Enter** to search. You can also start with a quick filter such as **Images**, add a filename, then press **Enter**.
+3. Use **Add filter** to narrow the search, click a filter to edit it, or use its **×** to remove it. If the criteria change, **Update results** runs the new search. **Filter results** narrows the current list instantly.
+
+**Rules** opens the full editor. Combine conditions with **all** or **any**. Use the controls on each row to insert or remove a condition. Select a row for help with its values.
+
+| To find | Set this rule |
+| --- | --- |
+| Both `report.pdf` and `report.docx` | **Name without extension** is `report` |
+| Items under a folder called Archive | **Folder names** is `Archive` |
+| A phrase in that exact order | **Name** contains phrase `annual report` |
+| Separate pieces in any order, including parts of words | **Name** has all fragments `ann rep` |
+| Both complete words in any order | **Name** has all whole words `annual report` |
+| Any of several extensions | **Extension** is any of `pdf, docx, txt` |
+| Spreadsheets changed recently | **Category** is **Spreadsheet** and **Modified** in the last **2 weeks** |
+
+Categories group files by extension. You can also match a full path, kind, size in bytes through TB, or creation and access dates. Text rules support prefixes, suffixes, exclusions, comma-separated alternatives, wildcards (`*`, `?`) and regular expressions. Turkish literal matching distinguishes dotted and dotless I when Turkish is selected. Regular expressions use the regex engine’s Unicode case rules.
+
+Editing a rule inferred from the search text moves the criteria into explicit filters and clears the text field. Those filters stay in place when you type again. **Clear all** removes the criteria. **New search** also clears the results and keeps the selected folders.
+
+**Save search** stores the folders, query, rules, language, mode and search options locally, even before the first run. Select a saved search to review or refine it, then press **Enter**. Searches saved in 1.0 still open with their original rules.
+
+### Custom filters
+
+Build a set of rules, open **Rules → Save as filter**, and give it a name. For example, type `PDFs over 10 MB modified last month` and save it as **Large monthly PDFs**. The preview shows the rules and options that will be saved. Relative dates update each time you search.
+
+Select the filter under **Custom filters** in the sidebar or from **Add filter**. When rules are already present, choose **Add to rules** to combine them or **Replace rules** to start with the saved set. The filter's match mode and search options apply to the whole set. Your folders, language and preferred search mode stay the same. Review the rules and press **Enter** to search.
+
+Edits affect only the current search. To update a filter, save it under the same name and confirm **Replace filter**. Use **×** beside its name in the sidebar to remove it.
+
+### Search options
+
+Open **Rules → Search options** to include hidden items, package contents or trash, match case, ignore accents, set a maximum depth or stop after 1 to 50,000 results. A depth of 1 searches the immediate contents of each selected folder. A limit stops the search at the first matches found, before you sort the list.
+
+**Calculate folder sizes** temporarily uses **Thorough** mode. It totals accessible files inside each folder within the depth and visibility settings. Files count toward the total even if they don’t match your other rules. Without this option the directory’s own metadata supplies its size.
+
+### Search modes
 
 - **Hybrid**: native index candidates first, followed by a filesystem scan of selected locations.
 - **Fast**: native index only; results are not exhaustive.
@@ -16,15 +52,29 @@ Choose one or more folders, enter a filename or a supported natural-language req
 
 macOS queries Spotlight using `mdfind`; Windows queries Windows Search through the built-in PowerShell/OLE DB provider. Index queries have a 30-second timeout. Linux currently supports the scanner; Hybrid falls back with an explanatory message. Symlinks are returned but never followed. Searches respect OS access permissions. Enable Full Disk Access yourself in macOS settings if you want protected locations to be searchable.
 
-Choose a start folder with **Choose folder…**, or add several locations with **Add another folder…**. The app remembers your selection. Star up to 10 favorite folders, choose them individually or together, and return to your last 10 locations from **Recent folders**. Folder shortcuts change the scope; click **Search** to run it. Unavailable folders are reported when searching.
+### Folders and results
 
-Results stream into a virtualized list. Select a file for metadata, reveal it in your file manager, copy its path, or export results as CSV. Double-click reveals a file. Right-click a result for Open, reveal, copy path/name, use or favorite its folder, or remove it from the current result list. Removing a result does not alter the file. Arrow keys select results; Enter opens the selection and Shift+F10 opens its actions. Filter results by path/name, toggle compact rows, and show or hide details. Save reusable searches locally. No accounts, telemetry, or cloud service.
+Open the location menu beside the search field. Pick a common folder, the startup disk, all internal disks, connected external drives, or **Entire computer** for all detected internal and external disks. Use **Choose folders…** for a custom selection. Drive detection depends on the operating system. The selected paths are remembered, so reselect a disk group after connecting another drive.
+
+Star up to 10 favorites, search them together, or return to the last 10 folders. Click a sidebar shortcut to switch folders, or use its **+** to include it alongside the current folders. The top-left toggle hides or restores the sidebar.
+
+Results appear as the search runs. Select a file for details or double-click to reveal it in the file manager. Right-click or use **…** to open, reveal, copy its path or name, search or favorite its folder, or remove it from the list. Removing a result leaves the file untouched. You can hide details, switch to compact rows and export the filtered list to CSV.
+
+| Shortcut | Action |
+| --- | --- |
+| Cmd/Ctrl+F | Select the search text |
+| Down Arrow in either search field | Select the first visible result |
+| Enter on a result | Open the file or folder |
+| Cmd/Ctrl+Enter on a result | Reveal in the file manager |
+| Cmd/Ctrl+C on a result | Copy its path |
+| Shift+F10 | Show file actions |
+| Escape | Dismiss a menu, clear the focused result filter or stop a running search |
 
 ## Natural language
 
-English, German, French, Spanish, and Turkish support common PDF/image, size, last-month/last-seven-days, and created/modified phrases. For example: `PDF files modified last month` or `Geçen ay değiştirilen PDF dosyaları`. Quote a filename fragment to combine it with filters. The initial parser is intentionally limited: it shows interpreted rules for review and does not promise arbitrary sentence understanding. Unrecognized standalone text is matched literally against filenames. Size phrases use a greater-than comparison; edit the rule for smaller-than searches.
+English, German, French, Spanish and Turkish support common phrases for PDFs, images, size, last month, the last seven days and creation or modification dates. Try `PDFs modified last month` or `Geçen ay değiştirilen PDF dosyaları`. Quote a filename fragment to combine it with filters, as in `"annual report" PDFs`. Check the displayed filters because the parser may ignore unrecognized words in a phrase. Standalone unrecognized text matches filenames literally. Size phrases use a greater-than comparison. Edit the rule for smaller-than searches.
 
-Import additional JSON language packs through **+ Language**. See `languages/it.json`. Packs are local data, not downloaded code. Interface labels are English in this release.
+Use **Import language pack** beside the language selector to load a local JSON file. See [the Italian example](languages/it.json). Interface labels are in English.
 
 ## Build
 
@@ -42,7 +92,7 @@ GitHub Actions builds Windows NSIS installers and Linux AppImages/deb packages. 
 
 ## Current boundaries
 
-Version 1.0 covers common file-finding workflows, rather than every Find Any File feature. File deletion, renaming, Open With, and Quick Look are not included. It does not yet support content search, nested Boolean groups, Finder tags/comments, Windows ACL/attribute filters, previews, native drag-out, or a persistent Tapp Find index. Hidden exclusion covers dot-prefixed paths; Windows hidden/system flags are not yet handled. Case-insensitive matching uses Unicode lowercase, not locale-specific Turkish casing. Creation/access times may be unavailable or filesystem-dependent. Directory size is its own metadata size, not recursive contents. Results are capped at 50,000 and the status reports the cap. Windows binaries are unsigned; Linux packages are built in CI. Saved searches retain locations and rules; search options are session settings.
+Creation and access times depend on the filesystem. Hidden-item filtering checks dot-prefixed names and the native hidden flag on macOS and Windows. The app does not yet support content search, nested Boolean groups, Finder tags or comments, Windows ACL filters, previews, native drag-out, or a persistent Tapp Find index. File deletion, renaming, Open With and Quick Look are outside this version. Windows standalone binaries are unsigned. Linux packages are built in CI.
 
 ## Contributing
 

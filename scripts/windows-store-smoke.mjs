@@ -37,13 +37,19 @@ try {
   await page.evaluate(root => localStorage.setItem('myfind-saved', JSON.stringify([{name:'Sample project', roots:[root], rules:[{field:'kind',op:'equals',value:'file'}]}])), fixture);
   await page.reload();
   await page.setViewportSize({width:1366, height:768});
+  const query = page.getByRole('textbox', {name:'Search query', exact:true});
+  const results = page.getByRole('group', {name:'Search results', exact:true});
+  const report = results.getByRole('button', {name:/Annual report\.pdf/});
+  const status = page.getByRole('status');
   await page.getByRole('button', {name:'Sample project', exact:true}).click();
+  assert.equal(await query.inputValue(), '');
   await page.getByRole('combobox', {name:'Search mode'}).selectOption('thorough');
   await page.getByRole('button', {name:'Search', exact:true}).click();
-  await page.getByRole('status').filter({hasText:'Finished · 6 matches'}).waitFor();
+  await status.filter({hasText:'Finished · 6 matches'}).waitFor();
   await page.locator('.brand-name').filter({hasText:'Tapp Find'}).waitFor();
   await page.getByText('File & Content Search', {exact:true}).waitFor();
-  await page.getByRole('button', {name:/Annual report.pdf/}).click();
+  await results.getByText('Araştırma notları.txt', {exact:true}).waitFor();
+  await report.click();
   await page.getByRole('button', {name:'Favorite folder', exact:true}).click();
   assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('myfind-favorites'))), [fixture]);
   assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('myfind-recent'))), [fixture]);
@@ -54,17 +60,25 @@ try {
   assert.equal(await page.locator('.row').first().evaluate(el => el.getBoundingClientRect().height), 38);
   await page.getByRole('button', {name:'Compact rows', exact:true}).click();
   await page.evaluate(async path => window.__TAURI_INTERNALS__.invoke('open_item', {path}), fixture);
-  await page.getByRole('button', {name:/Annual report.pdf/}).click();
+  await report.click();
   await page.screenshot({path:join(output, '01-file-search.png')});
-  await page.locator('.row').first().click({button:'right'});
-  await page.getByRole('dialog', {name:'File actions'}).waitFor();
+  await report.click({button:'right'});
+  const actions = page.getByRole('dialog', {name:'File actions'});
+  await actions.waitFor();
   await page.screenshot({path:join(output, '03-file-actions.png')});
   await page.keyboard.press('Escape');
-  assert.equal(await page.getByRole('dialog', {name:'File actions'}).count(), 0);
-  await page.getByPlaceholder('PDF files modified last month, or a filename').fill('PDF files');
-  await page.getByRole('button', {name:'Interpret', exact:true}).click();
-  await page.getByRole('button', {name:'Search', exact:true}).click();
-  await page.getByRole('status').filter({hasText:'Finished · 2 matches'}).waitFor();
+  await actions.waitFor({state:'detached'});
+  // Clear the saved manual rule so this search tests the query on its own.
+  await page.getByRole('button', {name:'Clear all', exact:true}).click();
+  await query.fill('PDF files');
+  await query.press('Enter');
+  await status.filter({hasText:'Finished · 2 matches'}).waitFor();
+  const rules = page.getByRole('button', {name:'Rules (1)', exact:true});
+  if (await rules.getAttribute('aria-expanded') === 'false') await rules.click();
+  const rule = page.getByRole('group', {name:'Rule 1', exact:true});
+  assert.equal(await rule.getByLabel('Attribute').inputValue(), 'extension');
+  assert.equal(await rule.getByLabel('Operator').inputValue(), 'equals');
+  assert.equal(await rule.getByLabel('Value').inputValue(), 'pdf');
   await page.screenshot({path:join(output, '02-search-rules.png')});
   const csv = join(fixture, 'results.csv');
   await page.evaluate(async ({csv,fixture}) => {
@@ -74,8 +88,8 @@ try {
   // Verify the packaged process can complete an indexed query (index coverage is environment-dependent).
   await page.getByRole('combobox', {name:'Search mode'}).selectOption('fast');
   await page.getByRole('button', {name:'Search', exact:true}).click();
-  await page.getByRole('status').filter({hasText:'Finished'}).waitFor({timeout:45000});
-  const indexStatus = await page.getByRole('status').innerText();
+  await status.filter({hasText:'Finished'}).filter({hasText:'Indexed coverage only'}).waitFor({timeout:45000});
+  const indexStatus = await status.innerText();
   await writeFile(join(output, 'native-smoke.json'), JSON.stringify({packagedActivation:true,metadataSearch:true,naturalLanguageRules:true,unicodeFileNames:true,csvFormulaEscaping:true,favorites:true,recentFolders:true,resultFilter:true,compactRows:true,openFolder:true,indexStatus},null,2));
 } catch (error) {
   if (page) {

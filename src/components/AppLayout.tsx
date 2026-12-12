@@ -3,20 +3,19 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
-import { Search, X, Bookmark, Download, List, PanelRight } from 'lucide-react';
-import { parse, packs, validatePattern } from '../parser.mjs';
+import { Bookmark, Download, List, PanelRight, Plus, Search, ShieldCheck, X } from 'lucide-react';
 import appIcon from '../../src-tauri/icons/128x128.png';
 import { SearchBar } from './SearchBar';
 import { RuleEditor } from './RuleEditor';
 import { ResultsList } from './ResultsList';
 import { FileDetails } from './FileDetails';
-import { FolderLocations } from './FolderLocations';
-import { FileActions } from './ResultActions';
+import { FolderLocations, SidebarGroup } from './FolderLocations';
+import { FileActions, FileRow as Row } from './ResultActions';
+import { EmptyResults, SaveSearchDialog, SearchPhase } from './SearchTools';
+import { useSearchDraft } from './useSearchDraft';
+import { CustomFilters, FilterDialog, FilterDialogState } from './CustomFilters';
+import type { CustomFilter } from '../filterRules';
 import { readFolders, uniqueFolders, pathKey, containingFolder, FOLDER_LIMIT } from '../locations.mjs';
-
-type Rule = { field: string; op: string; value: string };
-type Row = { name: string; path: string; extension: string; kind: string; size: number; modified: number; created: number | null; accessed: number | null };
-type Saved = { name: string; roots: string[]; rules: Rule[] };
 
 export function AppLayout() {
   const [roots, setRoots] = useState<string[]>(() => readFolders('myfind-roots', Infinity));
@@ -25,31 +24,31 @@ export function AppLayout() {
   const [filter, setFilter] = useState('');
   const [compact, setCompact] = useState(() => localStorage.getItem('myfind-compact') === 'true');
   const [showDetails, setShowDetails] = useState(true);
-  const [text, setText] = useState('');
-  const [rules, setRules] = useState<Rule[]>([]);
-  const [language, setLanguage] = useState('en');
-  const [mode, setMode] = useState('hybrid');
-  const [any, setAny] = useState(false);
-  const [hidden, setHidden] = useState(false);
-  const [packages, setPackages] = useState(false);
-  const [sensitive, setSensitive] = useState(false);
-  const [depth, setDepth] = useState(100);
-  const [advanced, setAdvanced] = useState(false);
+  const [sidebar, setSidebar] = useState(() => localStorage.getItem('myfind-sidebar') !== 'false');
+  const [dialog, setDialog] = useState<'search' | FilterDialogState | null>(null);
+  const [phase, setPhase] = useState<SearchPhase>('idle');
+  const [lastQuery, setLastQuery] = useState('');
+  const [error, setError] = useState('');
+  const busy = phase === 'running';
   const [rows, setRows] = useState<Row[]>([]);
   const [selected, setSelected] = useState<Row | null>(null);
-  const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('Ready to search');
-  const [notice, setNotice] = useState('');
   const [sort, setSort] = useState('name');
   const [ascending, setAscending] = useState(true);
-  const [saved, setSaved] = useState<Saved[]>(() => JSON.parse(localStorage.getItem('myfind-saved') || '[]'));
-  const [custom, setCustom] = useState<Record<string, any>>(() => JSON.parse(localStorage.getItem('myfind-languages') || '{}'));
   const [ready, setReady] = useState(false);
-
-  const jobRef = useRef('');
-  const jobModeRef = useRef(mode);
   const inputRef = useRef<HTMLInputElement>(null);
+  const focusFirst = useRef<() => void>(null);
   const allRowsRef = useRef<Row[]>([]);
+  const jobRef = useRef('');
+  const jobRefOptions = useRef({ mode: '', result_limit: 50000, calculate_folder_sizes: false });
+  const persist = (key: string, value: unknown) => {
+    try { localStorage.setItem(key, JSON.stringify(value)); }
+    catch { setStatus('Your changes work for this session, but could not be saved.'); }
+  };
+  const draft = useSearchDraft(roots, persist, setStatus);
+  const { query, advanced, setAdvanced } = draft;
+  const fingerprint = JSON.stringify(query);
+  const dirty = !!lastQuery && lastQuery !== fingerprint;
 
   // Initialize: set home directory as default root
   useEffect(() => {
@@ -67,14 +66,14 @@ export function AppLayout() {
         allRowsRef.current.push(...e.rows);
         setRows([...allRowsRef.current]);
         setStatus(`${e.scanned.toLocaleString()} entries checked · ${e.source}`);
-      } else {
-        setBusy(false);
+      } else if (e.type === 'done') {
+        setPhase(e.cancelled ? 'stopped' : 'finished');
         setStatus(
-          `${e.cancelled ? 'Stopped' : 'Finished'} · ${e.count.toLocaleString()} matches · ${e.seconds.toFixed(1)}s` +
-          ` · ${e.skipped} inaccessible entries` +
-          (e.limited ? ' · 50,000 result limit reached' : '') +
+          `${e.cancelled ? 'Stopped' : 'Finished'} · ${e.count.toLocaleString()} ${e.count === 1 ? 'match' : 'matches'} · ${e.seconds.toFixed(1)}s` +
+          (e.skipped ? ` · ${e.skipped} inaccessible ${e.skipped === 1 ? 'entry' : 'entries'}` : '') +
+          (e.limited ? ' · ' + jobRefOptions.current.result_limit.toLocaleString() + ' result limit reached' : '') +
           (e.warnings.length ? ' · ' + e.warnings.join(' ') : '') +
-          (jobModeRef.current === 'fast' ? ' · Indexed coverage only' : '')
+          (jobRefOptions.current.mode === 'fast' ? ' · Indexed coverage only' : '')
         );
       }
     }).then(f => { if (active) { dispose = f; setReady(true); } else f(); })
@@ -83,59 +82,110 @@ export function AppLayout() {
     return () => { active = false; dispose?.(); };
   }, []);
 
-  // Ctrl/Cmd+F shortcut
-  useEffect(() => {
-    const key = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'f') {
-        e.preventDefault();
-        inputRef.current?.focus();
-      }
-    };
-    window.addEventListener('keydown', key);
-    return () => window.removeEventListener('keydown', key);
-  }, []);
-
-  // Handlers
-  const startSearch = async () => {
-    if (busy || !ready) return;
-    if (!roots.length) { setStatus('Choose at least one search folder.'); return; }
-    let activeRules = rules;
-    if (!advanced && text.trim()) {
-      const p = parse(text, language, new Date(), custom);
-      activeRules = p.rules;
-      setRules(activeRules);
-      setNotice(p.notice);
-    }
-
-    setBusy(true);
-    allRowsRef.current = [];
-    setRows([]);
-    setSelected(null);
-    setFilter('');
-    jobModeRef.current = mode;
-    jobRef.current = crypto.randomUUID();
-    setStatus('Starting search…');
-
-    try {
-      await invoke('search', {
-        id: jobRef.current,
-        query: { roots, rules: activeRules, mode, any, hidden, packages, case_sensitive: sensitive, max_depth: depth },
-      });
-      rememberFolders(roots);
-    } catch (e) {
-      setStatus(String(e));
-      setBusy(false);
-    }
-  };
-
   const stopSearch = async () => {
     try { await invoke('cancel'); } catch (e) { setStatus(String(e)); }
   };
 
-  const persist = (key: string, value: unknown) => {
-    try { localStorage.setItem(key, JSON.stringify(value)); }
-    catch { setStatus('Your changes work for this session, but could not be saved.'); }
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if (dialog || event.defaultPrevented || event.isComposing) return;
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
+        event.preventDefault();
+        inputRef.current?.focus();
+        inputRef.current?.select();
+      } else if (event.key === 'Escape' && busy) {
+        event.preventDefault();
+        stopSearch();
+      }
+    };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [busy, dialog]);
+
+  function clearResults() {
+    allRowsRef.current = [];
+    setRows([]);
+    setSelected(null);
+    setFilter('');
+    setError('');
+  }
+
+  function clearCriteria() {
+    draft.clear();
+    inputRef.current?.focus();
+  }
+
+  function newSearch() {
+    if (busy) return;
+    jobRef.current = '';
+    setLastQuery('');
+    setPhase('idle');
+    setStatus('Ready to search');
+    clearCriteria();
+    clearResults();
+  }
+
+  function addPreset(id: string, toggle = false) {
+    draft.addPreset(id, toggle);
+    inputRef.current?.focus();
+  }
+
+  function checkCriteria(asFilter = false) {
+    if (asFilter && !query.rules.length) return false;
+    if (!asFilter && !roots.length) { setStatus('Choose at least one search folder.'); return false; }
+    const missing = query.rules.findIndex(r => {
+      if (r.op === 'within') return !r.value;
+      if (['contains_any', 'equals_any', 'starts_any', 'ends_any'].includes(r.op)) return !r.value.split(',').some(item => item.trim());
+      if (['words', 'contains_all'].includes(r.op)) return !r.value.trim();
+      if (asFilter && !r.value && r.op !== 'equals') return true;
+      if (['modified', 'created', 'accessed', 'size'].includes(r.field)) {
+        return !r.value || !Number.isFinite(Number(r.value)) || (r.field === 'size' && Number(r.value) < 0);
+      }
+      return false;
+    });
+    if (missing < 0) return true;
+    setAdvanced(true);
+    setStatus('Enter a value for rule ' + (missing + 1) + ' or remove it.');
+    queueMicrotask(() => document.querySelectorAll('.rule')[missing]?.querySelector<HTMLInputElement>('.rule-value input')?.focus());
+    return false;
+  }
+
+  function saveFilter() {
+    if (checkCriteria(true)) setDialog({ type: 'save' });
+  }
+
+  function applyFilter(item: CustomFilter, add: boolean) {
+    draft.applyFilter(item, add);
+    setDialog(null);
+    // Wait for the modal to release focus before preparing for Enter.
+    queueMicrotask(() => inputRef.current?.focus());
+  }
+
+  function chooseFilter(item: CustomFilter) {
+    if (draft.hasCriteria) setDialog({ type: 'apply', filter: item });
+    else applyFilter(item, false);
+  }
+
+  const startSearch = async () => {
+    if (busy || !ready || !checkCriteria()) return;
+    const request = draft.forRun();
+    clearResults();
+    setLastQuery(JSON.stringify(request));
+    setPhase('running');
+    jobRefOptions.current = request;
+    jobRef.current = crypto.randomUUID();
+    setStatus('Starting search…');
+
+    try {
+      await invoke('search', { id: jobRef.current, query: request });
+      rememberFolders(roots);
+    } catch (e) {
+      setError(String(e));
+      setStatus(String(e));
+      setPhase('failed');
+    }
   };
+
   const rememberFolders = (paths: string[]) => {
     const next = uniqueFolders([...paths, ...recent], FOLDER_LIMIT);
     setRecent(next); persist('myfind-recent', next);
@@ -145,6 +195,7 @@ export function AppLayout() {
     if (!next.length) return;
     setRoots(next); persist('myfind-roots', next);
     rememberFolders(next);
+    inputRef.current?.focus();
   };
   const pickFolders = async (append = false) => {
     try {
@@ -167,48 +218,10 @@ export function AppLayout() {
     } catch (e) { setStatus(String(e)); }
   };
 
-  const interpret = () => {
-    const p = parse(text, language, new Date(), custom);
-    setRules(p.rules);
-    setNotice(p.notice);
-    setAdvanced(true);
-  };
-
-  const importPack = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const input = e.currentTarget;
-    try {
-      const f = input.files?.[0];
-      if (!f) return;
-      const p = JSON.parse(await f.text());
-      if (!p || typeof p.code !== 'string' || !/^[a-z]{2,3}$/.test(p.code) || typeof p.name !== 'string' || !p.name.trim()) {
-        throw Error('Pack needs code and name');
-      }
-      for (const k of ['pdf', 'images', 'month', 'week', 'large', 'modified', 'created']) {
-        validatePattern(p[k], k);
-      }
-      const next = { ...custom, [p.code]: p };
-      setCustom(next);
-      localStorage.setItem('myfind-languages', JSON.stringify(next));
-      setLanguage(p.code);
-      setAdvanced(false);
-      setStatus('Language pack imported');
-    } catch (e) {
-      setStatus(String(e));
-    } finally {
-      input.value = '';
-    }
-  };
-
-  const saveSearch = () => {
-    const n = [...saved, { name: text || `Search ${saved.length + 1}`, roots, rules }];
-    setSaved(n);
-    localStorage.setItem('myfind-saved', JSON.stringify(n));
-  };
-
   const exportResults = async () => {
     try {
       const p = await save({ defaultPath: 'tapp-find-results.csv', filters: [{ name: 'CSV', extensions: ['csv'] }] });
-      if (p) { await invoke('export_csv', { path: p, rows }); setStatus('Results exported'); }
+      if (p) { await invoke('export_csv', { path: p, rows: filteredRows }); setStatus('Results exported'); }
     } catch (e) { setStatus(String(e)); }
   };
 
@@ -230,99 +243,129 @@ export function AppLayout() {
   };
   const filteredRows = React.useMemo(() => {
     const term = filter.toLocaleLowerCase();
-    return term ? rows.filter(r => r.path.toLocaleLowerCase().includes(term)) : rows;
+    return term ? rows.filter(r => r.path.toLocaleLowerCase().includes(term) || r.name.toLocaleLowerCase().includes(term)) : rows;
   }, [rows, filter]);
+
+  const clearFilter = () => { setFilter(''); setSelected(null); };
+  const focusResults = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'ArrowDown' || event.nativeEvent.isComposing || !filteredRows.length ||
+        event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return;
+    event.preventDefault();
+    focusFirst.current?.();
+  };
+  const shortcut = /Mac/.test(navigator.platform) ? '⌘ F' : 'Ctrl F';
 
   return (
     <div className={'app' + (compact ? ' compact' : '')}>
-      {/* Sidebar */}
-      <aside>
+      <aside id="sidebar" hidden={!sidebar}>
         <div className="brand">
           <img src={appIcon} alt="Searching calico cat" />
-          <div className="brand-name">Tapp Find<small>1.0</small></div>
-          <div className="brand-subtitle">File &amp; Content Search</div>
+          <div>
+            <div className="brand-name">Tapp Find</div>
+            <div className="brand-subtitle">File &amp; Content Search</div>
+          </div>
         </div>
-
-        <button className="active" onClick={() => inputRef.current?.focus()}>
-          <Search /> Search files
+        <button className="new-search" onClick={newSearch} disabled={busy} title="Start over in the same folders">
+          <Plus />New search
         </button>
-
         <FolderLocations roots={roots} favorites={favorites} recent={recent}
           onChoose={chooseLocation} onAdd={addLocation} onAddFavorite={addFavorite}
           onSelect={selectFolders} onFavorite={toggleFavorite}
           onClearRecent={() => { setRecent([]); persist('myfind-recent', []); }}
-          onHome={() => { invoke<string>('home').then(h => selectFolders([h])).catch(e => setStatus(String(e))); }} />
+          onHome={() => { invoke<string>('home').then(h => selectFolders([h])).catch(e => setStatus(String(e))); }}>
+          <CustomFilters filters={draft.filters} onApply={chooseFilter}
+            onRemove={filter => setDialog({ type: 'delete', filter })} />
+          {!!draft.saved.length && <SidebarGroup name="Saved searches">
+            {draft.saved.map((search, index) => (
+              <div className="location shortcut" key={index}>
+                <button title={search.roots.join('\n')} onClick={() => {
+                  selectFolders(search.roots);
+                  draft.restore(search);
+                }}>
+                  <Bookmark /><span>{search.name}</span>
+                </button>
+                <button className="icon-only hover-action" aria-label={'Remove saved search ' + search.name}
+                  title="Remove saved search" onClick={() => draft.remove(index)}><X /></button>
+              </div>
+            ))}
+          </SidebarGroup>}
+        </FolderLocations>
 
-        <label>SAVED SEARCHES</label>
-        {saved.map((s, i) => (
-          <div className="location" key={i}>
-            <button onClick={() => { selectFolders(s.roots); setRules(s.rules); setText(s.name); setAdvanced(true); }}>
-              <Bookmark /> {s.name}
-            </button>
-            <button aria-label="Remove saved search" onClick={() => {
-              const n = saved.filter((_, j) => i !== j);
-              setSaved(n);
-              localStorage.setItem('myfind-saved', JSON.stringify(n));
-            }}>
-              <X />
-            </button>
-          </div>
-        ))}
-
-        <div className="local">Local search.<br />Your files stay on your device.<br />Content search coming soon.</div>
+        <div className="local" title="Your files stay on your device"><ShieldCheck />Local search only</div>
       </aside>
 
-      {/* Main content */}
       <main>
         <SearchBar
-          text={text} setText={value => {
-            setText(value);
-            setAdvanced(false);
-            if (!value.trim()) setRules([]);
-          }}
-          inputRef={inputRef}
-          mode={mode} setMode={setMode}
-          language={language} setLanguage={setLanguage}
-          ready={ready} busy={busy}
-          onInterpret={interpret} onStart={startSearch} onStop={stopSearch}
-          onChooseLocation={chooseLocation} rootsCount={roots.length}
-          notice={notice}
-          languages={{ ...packs, ...custom }} onImportPack={importPack}
-          advanced={advanced} ruleCount={rules.length} onToggleRules={() => setAdvanced(!advanced)}
+          text={draft.text} setText={draft.setText} inputRef={inputRef} onFocusResults={focusResults}
+          mode={draft.mode} setMode={draft.setMode} language={draft.language} setLanguage={draft.setLanguage}
+          ready={ready} busy={busy} onStart={startSearch} onStop={stopSearch}
+          onChooseLocation={chooseLocation} roots={roots}
+          favorites={favorites} recent={recent} onSelect={selectFolders} folderSizes={draft.editor.folderSizes}
+          languages={draft.languages} onImportPack={draft.importPack}
+          advanced={advanced} ruleCount={query.rules.length} onToggleRules={() => setAdvanced(!advanced)}
+          hasCriteria={draft.hasCriteria} onClear={clearCriteria} onPreset={addPreset}
+          onSave={() => { if (checkCriteria()) setDialog('search'); }}
+          filters={draft.filters} onApplyFilter={chooseFilter} onSaveFilter={saveFilter}
+          sidebar={sidebar} onToggleSidebar={() => { setSidebar(!sidebar); persist('myfind-sidebar', !sidebar); }}
         >
-          <RuleEditor
-            rules={rules} setRules={setRules}
-            any={any} setAny={setAny}
-            advanced={advanced} setAdvanced={setAdvanced}
-            hidden={hidden} setHidden={setHidden}
-            packages={packages} setPackages={setPackages}
-            sensitive={sensitive} setSensitive={setSensitive}
-            depth={depth} setDepth={setDepth}
-          />
+          <RuleEditor {...draft.editor} onSaveFilter={saveFilter} />
+          {!advanced && !!draft.modifiers.length &&
+            <button className="modifiers" onClick={() => setAdvanced(true)}>{draft.modifiers.join(' · ')}</button>}
         </SearchBar>
 
-        <div className="resultsbar">
-          <strong>{filter ? `${filteredRows.length.toLocaleString()} of ` : ''}{rows.length.toLocaleString()} results</strong>
-          <input className="result-filter" aria-label="Filter results" placeholder="Filter results…" value={filter} onChange={e => { setFilter(e.target.value); setSelected(null); }} />
-          <span />
-          <button aria-label="Compact rows" title="Compact rows" aria-pressed={compact} onClick={() => { setCompact(!compact); persist('myfind-compact', !compact); }}><List /></button>
-          <button aria-label="Show details" title="Show details" aria-pressed={showDetails} onClick={() => setShowDetails(!showDetails)}><PanelRight /></button>
-          <button onClick={saveSearch}><Bookmark /> Save search</button>
-          <button disabled={!rows.length} onClick={exportResults}><Download /> Export</button>
-        </div>
+        {dirty && (!!rows.length || busy) && <div className="pending" role="note">
+          {busy ? 'Searching with the previous criteria' : 'Showing previous results'}
+          {!busy && <button onClick={startSearch}>Update results</button>}
+        </div>}
+
+        {!!rows.length && <div className="resultsbar">
+          <strong>{filter ? filteredRows.length.toLocaleString() + ' of ' : ''}{rows.length.toLocaleString()} {rows.length === 1 ? 'result' : 'results'}</strong>
+          <div className="result-filter">
+            <Search />
+            <input aria-label="Filter results" placeholder="Filter results…" value={filter}
+              onChange={e => { setFilter(e.target.value); setSelected(null); }}
+              onKeyDown={e => {
+                if (e.key === 'Escape' && filter) { e.stopPropagation(); clearFilter(); }
+                else focusResults(e);
+              }} />
+            {filter && <button className="icon-only" aria-label="Clear result filter" onClick={clearFilter}><X /></button>}
+          </div>
+          <span className="spacer" />
+          <button className="icon-only" aria-label="Compact rows" title="Compact rows" aria-pressed={compact}
+            onClick={() => { setCompact(!compact); persist('myfind-compact', !compact); }}><List /></button>
+          <button className="icon-only" aria-label="Show details" title="Show details" aria-pressed={showDetails}
+            onClick={() => setShowDetails(!showDetails)}><PanelRight /></button>
+          <button disabled={!filteredRows.length} onClick={exportResults} title="Export visible results as CSV"><Download />Export</button>
+        </div>}
 
         <div className="results">
-          <ResultsList
-            rows={filteredRows} sort={sort} ascending={ascending} setSort={setSort} setAscending={setAscending}
-            selected={selected} setSelected={setSelected} busy={busy}
-            actions={actions} compact={compact} searchId={jobRef.current + filter}
+          <ResultsList rows={filteredRows} sort={sort} ascending={ascending} setSort={setSort} setAscending={setAscending}
+            folderSizes={jobRefOptions.current.calculate_folder_sizes}
+            selected={selected} setSelected={setSelected} busy={busy} actions={actions} compact={compact}
+            focusFirst={focusFirst} searchId={jobRef.current + filter}
+            emptyState={<EmptyResults phase={phase} filtered={!!filter && !!rows.length} dirty={dirty}
+              hasRules={draft.hasCriteria} error={error} onClearFilter={clearFilter} onEdit={() => setAdvanced(true)}
+              onPreset={id => addPreset(id, true)} isApplied={id => draft.presetIndex(id) >= 0}
+              onStart={startSearch} onChoose={chooseLocation} canRun={ready} />}
           />
-
-          {selected && showDetails && <FileDetails file={selected} onClose={() => setSelected(null)} actions={actions} />}
+          {selected && showDetails && <FileDetails file={selected} onClose={() => setSelected(null)} actions={actions}
+            folderSizes={jobRefOptions.current.calculate_folder_sizes} />}
         </div>
 
-        <footer role="status">{status}</footer>
+        <footer role="status">
+          <span title={status}>{status}</span>
+          <span className="key-hint">{busy ? 'Stop' : 'Focus search'}<kbd>{busy ? 'Esc' : shortcut}</kbd></span>
+        </footer>
       </main>
+
+      {dialog === 'search' && <SaveSearchDialog
+        initialName={draft.text.trim().slice(0, 100) || 'Search ' + (draft.saved.length + 1)}
+        scope={roots.join(' · ')} onClose={() => setDialog(null)}
+        onSave={name => { draft.save(name); setDialog(null); inputRef.current?.focus(); }} />}
+      {dialog && dialog !== 'search' && <FilterDialog state={dialog}
+        current={draft.currentFilter} filters={draft.filters} onClose={() => setDialog(null)}
+        onSave={name => { draft.saveFilter(name); setDialog(null); }}
+        onApply={applyFilter} onDelete={item => { draft.deleteFilter(item); setDialog(null); }} />}
     </div>
   );
 }

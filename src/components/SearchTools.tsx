@@ -1,0 +1,100 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { IMAGE_EXTENSIONS } from '../parser.mjs';
+import { resolveRule } from '../filterRules';
+import {
+  Check, CalendarDays, FileText, FolderOpen, HardDrive, Image, LoaderCircle,
+  RotateCcw, Search, SearchX, SlidersHorizontal, X,
+} from 'lucide-react';
+
+export type Rule = { field: string; op: string; value: string };
+export type SearchPhase = 'idle' | 'running' | 'finished' | 'stopped' | 'failed';
+
+// The quick choices produce ordinary rules, so they remain editable and portable.
+export const presets = [
+  { id: 'pdf', name: 'PDF documents', hint: 'Files ending in .pdf', icon: FileText,
+    rule: () => ({ field: 'extension', op: 'equals', value: 'pdf' }) },
+  { id: 'images', name: 'Images', hint: 'JPG, PNG, HEIC and more', icon: Image,
+    rule: () => ({ field: 'extension', op: 'regex', value: IMAGE_EXTENSIONS }) },
+  { id: 'week', name: 'Recently modified', hint: 'In the last 7 days', icon: CalendarDays,
+    rule: () => resolveRule('week', new Date()) },
+  { id: 'large', name: 'Large files', hint: 'Larger than 100 MB', icon: HardDrive,
+    rule: () => ({ field: 'size', op: 'greater', value: '100000000' }) },
+  { id: 'folders', name: 'Folders only', hint: '', icon: FolderOpen,
+    rule: () => ({ field: 'kind', op: 'equals', value: 'folder' }) },
+];
+
+export function EmptyResults({ phase, filtered, dirty, hasRules, error, onClearFilter, onEdit, onPreset, isApplied, onStart, onChoose, canRun }: {
+  phase: SearchPhase; filtered: boolean; dirty: boolean; hasRules: boolean; error: string;
+  onClearFilter: () => void; onEdit: () => void; onPreset: (id: string) => void;
+  onStart: () => void; onChoose: () => void; canRun: boolean; isApplied: (id: string) => boolean;
+}) {
+  if (filtered) return <div className="empty-state">
+    <SearchX /><h2>No results match this filter</h2>
+    <button className="secondary" onClick={onClearFilter}>Clear filter</button>
+  </div>;
+  if (phase === 'running') return <div className="empty-state">
+    <LoaderCircle className="spin" /><h2>Searching…</h2><p>Matches will appear here as they’re found.</p>
+  </div>;
+  if (phase !== 'idle' && !dirty) {
+    const failed = phase === 'failed';
+    return <div className="empty-state">
+      <SearchX />
+      <h2>{failed ? 'Couldn’t start the search' : phase === 'stopped' ? 'Search stopped' : 'No matches found'}</h2>
+      <p>{failed ? error : phase === 'stopped' ? 'Run the search again to see all matches.' : 'Try a different folder or change your search criteria.'}</p>
+      <div className="empty-actions">
+        <button className="secondary" onClick={onChoose}><FolderOpen />Change folder</button>
+        {hasRules && <button className="secondary" onClick={onEdit}><SlidersHorizontal />Edit rules</button>}
+        {phase === 'stopped' && <button className="secondary" disabled={!canRun} onClick={onStart}><RotateCcw />Search again</button>}
+      </div>
+    </div>;
+  }
+  return <div className="quick-start">
+    <div className="quick-heading">
+      <h2>{hasRules ? 'Refine your search' : 'Quick searches'}</h2>
+      <p>{hasRules ? 'Add a filter or press Enter to search.' : 'Choose a starting point or type a filename above.'}</p>
+    </div>
+    <div className="presets">
+      {presets.slice(0, 4).map(({ id, name, hint, icon: Icon }) => {
+        const active = isApplied(id);
+        return <button key={id} aria-pressed={active} onClick={() => onPreset(id)} className={'preset ' + id}>
+          <span className="preset-icon"><Icon /></span>
+          <span><b>{name}</b><small>{hint}</small></span>{active && <Check />}
+        </button>;
+      })}
+    </div>
+  </div>;
+}
+
+export function SearchDialog({ title, onClose, children }: {
+  title: string; onClose: () => void; children: React.ReactNode;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const el = dialog.current!;
+    el.showModal();
+    el.querySelector('input')?.select();
+    return () => el.close();
+  }, []);
+  return <dialog ref={dialog} onCancel={onClose} aria-labelledby="dialog-title">
+    <div className="dialog-title"><h2 id="dialog-title">{title}</h2>
+      <button type="button" onClick={onClose} aria-label="Close"><X /></button>
+    </div>
+    {children}
+  </dialog>;
+}
+
+export function SaveSearchDialog({ initialName, scope, onSave, onClose }: {
+  initialName: string; scope: string; onSave: (name: string) => void; onClose: () => void;
+}) {
+  const [name, setName] = useState(initialName);
+  return <SearchDialog title="Save search" onClose={onClose}>
+    <form onSubmit={event => { event.preventDefault(); if (name.trim()) onSave(name.trim()); }}>
+      <label>Search name<input required maxLength={100} value={name} onChange={e => setName(e.target.value)} /></label>
+      <p><Search />{scope}</p>
+      <div className="dialog-actions">
+        <button type="button" onClick={onClose}>Cancel</button>
+        <button className="primary" type="submit" disabled={!name.trim()}>Save</button>
+      </div>
+    </form>
+  </SearchDialog>;
+}

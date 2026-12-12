@@ -3,6 +3,33 @@ const now=new Date(2026,10,15);for(const[lang,text]of Object.entries({en:'PDF fi
 
 // Imported pack patterns must fail validation before they reach parse().
 import {validatePattern, packs} from '../src/parser.mjs';
+
+test('filenames and word fragments do not accidentally become metadata filters', () => {
+  for (const name of ['annual report.pdf', 'images.jpg', 'pdfviewer', 'photos_last_week', 'last month.csv', 'backup100MB', 'PDF-viewer']) {
+    assert.deepEqual(parse(name).rules, [{ field: 'name', op: 'contains', value: name }], name);
+  }
+  for (const [language, name] of [['tr', 'resimlerim'], ['fr', 'éphotos'], ['es', 'imágenes.jpg']]) {
+    assert.deepEqual(parse(name, language).rules, [{ field: 'name', op: 'contains', value: name }]);
+  }
+});
+
+test('quoted filename fragments remain literal while unquoted filters still apply', () => {
+  assert.deepEqual(parse('"images last month 1 GB.pdf"').rules, [
+    { field: 'name', op: 'contains', value: 'images last month 1 GB.pdf' },
+  ]);
+  assert.deepEqual(parse('"PDF" images over 1.5MB "Final"').rules, [
+    { field: 'extension', op: 'regex', value: '^(jpg|jpeg|png|gif|webp|heic|tiff|svg)$' },
+    { field: 'size', op: 'greater', value: '1500000' },
+    { field: 'name', op: 'contains', value: 'PDF' },
+    { field: 'name', op: 'contains', value: 'Final' },
+  ]);
+});
+
+test('standalone extension and plural PDF requests retain their filters', () => {
+  for (const query of ['pdf', '.PDF', '*.pdf', 'PDFs over 20 MB']) {
+    assert.deepEqual(parse(query).rules[0], { field: 'extension', op: 'equals', value: 'pdf' });
+  }
+});
 test('language patterns reject malformed Unicode regex syntax', () => {
   for (const pattern of ['[', '(', '\\q']) assert.throws(() => validatePattern(pattern, 'pdf'), SyntaxError);
   assert.throws(() => validatePattern(null, 'pdf'), /must be a string/);

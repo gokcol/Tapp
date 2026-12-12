@@ -1,49 +1,55 @@
 import React from 'react';
-import { File, Folder, X } from 'lucide-react';
-import { ResultActions, FileActions } from './ResultActions';
-
-type Row = { name: string; path: string; extension: string; kind: string; size: number; modified: number; created: number | null; accessed: number | null };
+import { X } from 'lucide-react';
+import { ResultActions, FileActions, FileIcon, FileRow, fileSize } from './ResultActions';
 
 type Props = {
-  file: Row;
+  file: FileRow;
   onClose: () => void;
   actions: FileActions;
+  folderSizes: boolean;
 };
 
-function bytes(n: number): string {
-  if (n < 1000) return `${n} B`;
-  if (n < 1e6) return `${(n / 1000).toFixed(1)} KB`;
-  if (n < 1e9) return `${(n / 1e6).toFixed(1)} MB`;
-  return `${(n / 1e9).toFixed(1)} GB`;
+const formatter = new Intl.DateTimeFormat(undefined, {
+  day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit',
+});
+
+function date(n: number | null) {
+  return n ? <time title={new Date(n).toLocaleString()}>{formatter.format(n)}</time> : 'Unavailable';
 }
 
-function date(n: number | null): string {
-  return n ? new Date(n).toLocaleString() : 'Unavailable';
-}
+export function FileDetails({ file, onClose, actions, folderSizes }: Props) {
+  const panel = React.useRef<HTMLElement>(null);
+  React.useLayoutEffect(() => {
+    if (panel.current) panel.current.scrollTop = 0;
+  }, [file.path]);
 
-export function FileDetails({ file, onClose, actions }: Props) {
+  const folder = file.kind === 'folder';
+  const kind = folder ? 'Folder' : file.kind === 'symlink' ? 'Symbolic link' :
+    file.extension ? `${file.extension.toUpperCase()} file` : 'File';
 
   return (
-    <section className="details">
-      <div className="toolbar">
-        FILE DETAILS
-        <button aria-label="Close details" onClick={onClose}><X /></button>
+    <section ref={panel} className="details" aria-label="File details">
+      <div className="details-header">
+        Details
+        <button aria-label="Close details" title="Close details" onClick={onClose}><X /></button>
       </div>
-
-      {file.kind === 'folder' ? <Folder size={48} /> : <File size={48} />}
-      <h3>{file.name}</h3>
-
+      <div className="details-name">
+        <FileIcon file={file} />
+        <div>
+          <h3 title={file.name}>{file.name}</h3>
+          <div className="details-kind">
+            {kind}{(!folder || folderSizes) && <span title={`${file.size.toLocaleString()} bytes`}> · {fileSize(file.size)}{folder && ' scanned'}</span>}
+          </div>
+        </div>
+      </div>
+      <ResultActions file={file} actions={actions} group="primary" />
       <dl>
-        <dt>Kind</dt><dd>{file.kind}</dd>
-        <dt>Size</dt><dd>{file.kind === 'folder' ? '—' : bytes(file.size)}</dd>
-        <dt>Extension</dt><dd>{file.extension || '—'}</dd>
         <dt>Modified</dt><dd>{date(file.modified)}</dd>
         <dt>Created</dt><dd>{date(file.created)}</dd>
         <dt>Accessed</dt><dd>{date(file.accessed)}</dd>
+        <dt>Path</dt><dd className="details-path" dir="auto">{file.path}</dd>
       </dl>
-
-      <p>{file.path}</p>
-      <ResultActions file={file} actions={actions} />
+      <ResultActions file={file} actions={actions} group="secondary" />
     </section>
   );
 }

@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import ts from 'typescript';
@@ -23,7 +23,9 @@ export function loadComponents(entry, nativeModules) {
       if (Object.hasOwn(nativeModules, name)) return nativeModules[name];
       if (name.endsWith('.png')) return name;
       if (name.startsWith('.')) {
-        return load(resolve(dirname(filename), name.endsWith('.mjs') ? name : `${name}.tsx`));
+        const path = resolve(dirname(filename), name);
+        if (name.endsWith('.mjs')) return load(path);
+        return load(existsSync(path + '.ts') ? path + '.ts' : path + '.tsx');
       }
       return require(name);
     };

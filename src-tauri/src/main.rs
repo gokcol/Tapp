@@ -1,4 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod locations;
+mod matcher;
 mod search;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -45,13 +47,13 @@ fn search(
     query: search::Query,
     id: String,
 ) -> Result<(), String> {
-    search::validate(&query)?;
+    let matcher = search::validate(&query)?;
     let flag = Arc::new(AtomicBool::new(false));
     if let Some(old) = jobs.0.lock().unwrap().replace(flag.clone()) {
         old.store(true, Ordering::Relaxed);
     }
     std::thread::spawn(move || {
-        search::run(query, flag, |event| {
+        search::run(query, matcher, flag, |event| {
             let _ = app.emit("search-update", serde_json::json!({"id":id,"event":event}));
         });
     });
@@ -88,7 +90,12 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .manage(Jobs::default())
         .invoke_handler(tauri::generate_handler![
-            home, search, cancel, export_csv, open_item
+            home,
+            locations::search_locations,
+            search,
+            cancel,
+            export_csv,
+            open_item
         ])
         .on_window_event(|w, e| {
             if matches!(e, tauri::WindowEvent::Destroyed) {

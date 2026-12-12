@@ -4,7 +4,11 @@ The React interface sends typed query objects through Tauri IPC. A Rust worker m
 
 Native providers enumerate indexed candidates through Spotlight's `mdfind` on Mac and Windows Search OLE DB through PowerShell on Windows. The Windows adapter explicitly emits UTF-8. Index workers are cancelled or killed after 30 seconds; Hybrid then scans the chosen scope. All candidates pass the same filesystem metadata matcher. The scanner does not follow symlinks and supports search depth and dot-file/package exclusions.
 
-Natural-language packs map a small documented vocabulary to the same query rules. No model or cloud inference is included. Future work: compile query patterns once, parallel directory walking, native metadata adapters, native index predicate pushdown, persistent SQLite stores, nested query trees, and isolated content extractors.
+The location picker requests fresh mount information on a worker when it opens. It uses Foundation on macOS, Win32 drive and storage APIs on Windows, and mountinfo and sysfs on Linux. Each selection resolves to a list of paths.
+
+Natural-language packs map a small vocabulary to the same query rules. Custom filters store editable rules and scan options without binding them to a folder. Saved searches keep the folders, parser input, language and mode too. The client resolves rolling dates at search time. Rust validates the request and compiles a single matcher shared by index and filesystem candidates.
+
+The scanner tracks a stack of open directories when folder totals are enabled. Each file contributes its size before matching. Each directory contributes its total to its parent once when the scanner leaves it. This requires a Thorough scan. A result limit stops the active provider and prevents starting additional roots.
 
 ## Release
 
