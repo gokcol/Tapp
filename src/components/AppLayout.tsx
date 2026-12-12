@@ -14,7 +14,7 @@ import { FileActions, FileRow as Row } from './ResultActions';
 import { EmptyResults, SaveSearchDialog, SearchPhase } from './SearchTools';
 import { useSearchDraft } from './useSearchDraft';
 import { CustomFilters, FilterDialog, FilterDialogState } from './CustomFilters';
-import type { CustomFilter } from '../filterRules';
+import { isContentField, type CustomFilter } from '../filterRules';
 import { readFolders, uniqueFolders, pathKey, containingFolder, FOLDER_LIMIT } from '../locations.mjs';
 import { emptyView, exportRows, updateView } from '../resultView';
 import { APPEARANCE_KEY, Appearance, displayAppearance, readAppearance } from '../appearance';
@@ -181,7 +181,13 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   function checkCriteria(asFilter = false) {
     if (asFilter && !query.rules.length) return false;
     if (!asFilter && !roots.length) { setStatus('Choose at least one search folder.'); return false; }
+    if (!asFilter && draft.scope !== 'name' && !query.rules.some(rule => isContentField(rule.field))) {
+      setStatus('Enter text to find in documents or switch the search scope to Name.');
+      inputRef.current?.focus();
+      return false;
+    }
     const missing = query.rules.findIndex(r => {
+      if (isContentField(r.field) && !r.value.trim()) return true;
       if (r.op === 'within') return !r.value;
       if (['contains_any', 'equals_any', 'starts_any', 'ends_any'].includes(r.op)) return !r.value.split(',').some(item => item.trim());
       if (['words', 'contains_all'].includes(r.op)) return !r.value.trim();
@@ -345,6 +351,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
         <SearchBar
           onAppearance={() => setDialog({ type: 'appearance', value: appearance })}
           text={draft.text} setText={draft.setText} inputRef={inputRef} onFocusResults={focusResults}
+          scope={draft.scope} setScope={draft.setScope} contentSearch={draft.contentSearch}
           mode={draft.mode} setMode={draft.setMode} language={draft.language} setLanguage={draft.setLanguage}
           ready={ready} busy={busy} onStart={startSearch} onStop={stopSearch}
           onChooseLocation={chooseLocation} roots={roots}
@@ -370,7 +377,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
           <strong>{filter ? filteredRows.length.toLocaleString() + ' of ' : ''}{rows.length.toLocaleString()} {rows.length === 1 ? 'result' : 'results'}</strong>
           <div className="result-filter">
             <Search />
-            <input aria-label="Filter results" placeholder="Filter results…" value={filter}
+            <input aria-label="Filter results" title="Filter the displayed file names and paths" placeholder="Filter results…" value={filter}
               onChange={e => setFilter(e.target.value)}
               onKeyDown={e => {
                 if (e.key === 'Escape' && filter) { e.stopPropagation(); clearFilter(); }
@@ -395,7 +402,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
             selected={selected} setSelected={setSelected} busy={busy} actions={actions} compact={compact}
             focusFirst={focusFirst} searchId={jobRef.current + filter}
             emptyState={filteredRows.length ? null : <EmptyResults phase={phase} filtered={!!filter && !!rows.length} dirty={dirty}
-              hasRules={draft.hasCriteria} error={error} onClearFilter={clearFilter} onEdit={() => setAdvanced(true)}
+              documents={draft.scope === 'content'} hasRules={draft.hasCriteria} error={error} onClearFilter={clearFilter} onEdit={() => setAdvanced(true)}
               onPreset={id => addPreset(id, true)} isApplied={id => draft.presetIndex(id) >= 0}
               onStart={startSearch} onChoose={chooseLocation} canRun={ready} />}
           />

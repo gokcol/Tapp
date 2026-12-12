@@ -4,6 +4,7 @@ use crate::search::{kind, millis, Query, Rule};
 use regex::{Regex, RegexBuilder};
 use std::{borrow::Cow, fs::Metadata, path::Path};
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
+pub mod content;
 
 #[derive(Debug)]
 pub struct Matcher {
@@ -11,6 +12,7 @@ pub struct Matcher {
     fold: Fold,
     path_rules: Vec<Condition>,
     metadata_rules: Vec<Condition>,
+    content_rules: Vec<content::ContentRule>,
 }
 
 impl Matcher {
@@ -25,8 +27,15 @@ impl Matcher {
             fold,
             path_rules: Vec::new(),
             metadata_rules: Vec::new(),
+            content_rules: Vec::new(),
         };
         for rule in &q.rules {
+            if matches!(rule.field.as_str(), "content" | "name_or_content") {
+                matcher
+                    .content_rules
+                    .push(content::ContentRule::compile(rule, &matcher.fold)?);
+                continue;
+            }
             let condition = Condition::compile(rule, &matcher.fold)?;
             if condition.path_only() {
                 matcher.path_rules.push(condition);
@@ -50,8 +59,12 @@ impl Matcher {
     /// defer the entire test until metadata is available.
     pub fn could_match_path(&self, path: &Path) -> bool {
         self.path_rules.is_empty()
-            || (self.any && !self.metadata_rules.is_empty())
+            || (self.any && (!self.metadata_rules.is_empty() || self.has_content()))
             || self.test(&self.path_rules, &Candidate::Path(path))
+    }
+
+    pub fn has_content(&self) -> bool {
+        !self.content_rules.is_empty()
     }
 
     /// Only for the same path that just passed could_match_path.
@@ -505,6 +518,7 @@ mod tests {
 
     fn file(name: &str) -> FileEntry {
         FileEntry {
+            matches: None,
             name: name.into(),
             path: format!("/Files/Reports/Annual/{name}"),
             extension: Path::new(name)

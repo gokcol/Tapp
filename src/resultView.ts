@@ -64,7 +64,10 @@ function filterRows(rows: FileRow[], filter: string) {
 }
 
 export function exportRows(view: ResultView) {
-  return filterRows(view.rows, view.filter);
+  const rows = filterRows(view.rows, view.filter);
+  // CSV contains file metadata only. Keep document text out of the export IPC.
+  if (!rows.some(row => row.previews !== undefined || row.match_count !== undefined)) return rows;
+  return rows.map(({ previews, match_count, ...metadata }) => metadata);
 }
 
 export function updateView(view: ResultView, action: Action): ResultView {

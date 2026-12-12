@@ -1,8 +1,8 @@
-# Tapp Find 1.2.0
+# Tapp Find 1.3.0
 
 **File & Content Search**
 
-Formerly MyFind and Calico Sleuth. [Version 1.2.0](docs/release-1.2.0.md) adds three appearance presets and a live preview. It retains the [performance improvements](docs/release-1.1.1.md), reusable filters, flexible date rules and whole-disk shortcuts. This version searches filenames and metadata. Document content search is planned.
+[Version 1.3.0](docs/release-1.3.0.md) searches document text as well as filenames and metadata. It shows highlighted excerpts, including the page, paragraph or line. The [appearance presets](docs/release-1.2.0.md), custom filters and saved searches remain available. Formerly MyFind and Calico Sleuth.
 
 A local desktop file finder for macOS, Windows, and Linux. Built with Rust, Tauri 2, React, and TypeScript.
 
@@ -29,6 +29,24 @@ Categories group files by extension. You can also match a full path, kind, size 
 Editing a rule inferred from the search text moves the criteria into explicit filters and clears the text field. Those filters stay in place when you type again. **Clear all** removes the criteria. **New search** also clears the results and keeps the selected folders.
 
 **Save search** stores the folders, query, rules, language, mode and search options locally, even before the first run. Select a saved search to review or refine it, then press **Enter**. Searches saved in 1.0 still open with their original rules.
+
+### Search document text
+
+1. Pick a folder. Open the **Name** menu in the search box and choose **Content** or **Name + Content**.
+2. Type a phrase such as `annual budget` without surrounding quotes. Content scopes treat words like "PDF" and "last month" as text. Spaces in a phrase can match tabs and line breaks. Use **Add filter** to constrain the extension or modification date.
+3. Press **Enter**. Select a result to browse up to five highlighted excerpts under **Matches**, copy an excerpt, or switch to **Details** for file information. Compact rows keep excerpts in the inspector. **Filter results** narrows names and paths only.
+
+**Name + Content** accepts a matching filename immediately. Choose **Content** to require a text match and see the excerpt. Under **Rules**, add **Text content** to combine phrases, fragments, whole words, comma-separated alternatives, exclusions or regular expressions with metadata. For example, use **Match all**, **Extension** is `pdf`, **Text content** contains phrase `annual budget` and **Text content** excludes `draft`. Use **Save as filter** to reuse the combination elsewhere.
+
+| Files | Searched text and location |
+| --- | --- |
+| PDF | Extractable text by page. Reading order, font encoding and line breaks can affect results. Image-only scans need OCR, which is outside this version. |
+| DOCX | Word body paragraphs and tables, including words split across formatted runs. Headers, footers, embedded objects and legacy DOC files are outside the search. |
+| TXT, MD, MARKDOWN, CSV, TSV | Source text by line, including Markdown syntax and delimiters. UTF-8 or UTF-16 with a byte order mark. |
+
+Content rules automatically use **Thorough**. Your previous mode returns when you switch back to Name and remove any remaining content rules. The app reads files locally on demand, skips recognized offline placeholders and keeps no persistent content index. In **Match all**, name and metadata rules narrow the set before any document is read. Unsupported, unreadable or encrypted documents cannot satisfy a content exclusion by themselves.
+
+Limits per document are 32 MiB of input and 16 MiB of extracted UTF-8 text. DOCX body XML and individual PDF decompression operations have a 16 MiB limit. PDF files are limited to 2,000 pages. The status bar summarizes skipped documents. Excerpts stay out of CSV exports and saved searches. Saving a search or filter retains your query or rules locally.
 
 ### Custom filters
 
@@ -99,7 +117,7 @@ GitHub Actions builds Windows NSIS installers and Linux AppImages/deb packages. 
 
 ## Current boundaries
 
-Creation and access times depend on the filesystem. Hidden-item filtering checks dot-prefixed names and the native hidden flag on macOS and Windows. The app does not yet support content search, nested Boolean groups, Finder tags or comments, Windows ACL filters, previews, native drag-out, or a persistent Tapp Find index. File deletion, renaming, Open With and Quick Look are outside this version. Windows standalone binaries are unsigned. Linux packages are built in CI.
+Creation and access times depend on the filesystem. Hidden-item filtering checks dot-prefixed names and the native hidden flag on macOS and Windows. The app does not yet support OCR, nested Boolean groups, Finder tags or comments, Windows ACL filters, native drag-out, or a persistent Tapp Find index. File deletion, renaming, Open With and Quick Look are outside this version. Windows standalone binaries are unsigned. Linux packages are built in CI.
 
 ## Contributing
 

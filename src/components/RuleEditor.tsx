@@ -1,10 +1,11 @@
 import React, { useId, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown, Info, ListFilterPlus, Plus, X } from 'lucide-react';
 import { IMAGE_EXTENSIONS } from '../parser.mjs';
-import { FilterRule, intervalAt } from '../filterRules';
+import { contentFormats, FilterRule, intervalAt, isContentField, type SearchScope } from '../filterRules';
 import type { Rule } from './SearchTools';
 
 type Props = {
+  scope: SearchScope;
   rules: Rule[];
   templates: FilterRule[];
   onSaveFilter: () => void;
@@ -32,7 +33,8 @@ type Props = {
 };
 
 const fields: Record<string, string> = {
-  name: 'Name', stem: 'Name without extension', extension: 'Extension', folder: 'Folder names',
+  name: 'Name', content: 'Text content', name_or_content: 'Name or content',
+  stem: 'Name without extension', extension: 'Extension', folder: 'Folder names',
   path: 'Path', kind: 'Kind', category: 'Category', size: 'Size',
   modified: 'Modified', created: 'Created', accessed: 'Accessed',
 };
@@ -48,10 +50,17 @@ const textOps = {
   starts_any: 'starts with any of', ends: 'ends with', ends_any: 'ends with any of',
   glob: 'matches wildcard', regex: 'matches regex', not_regex: 'excludes regex',
 };
+const combinedOps = {
+  contains: textOps.contains, contains_all: textOps.contains_all, words: textOps.words,
+  contains_any: textOps.contains_any, regex: textOps.regex,
+};
+const contentOps = { ...combinedOps, not_contains: textOps.not_contains, not_regex: textOps.not_regex };
 const sizeUnits: Record<string, number> = { B: 1, KB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12 };
 const timeUnits = ['hours', 'days', 'weeks', 'months', 'years'];
 
 function operators(rule: Rule): Record<string, string> {
+  if (rule.field === 'name_or_content') return combinedOps;
+  if (rule.field === 'content') return contentOps;
   if (dateFields.includes(rule.field)) return { after: 'after', before: 'before', within: 'in the last', equals: 'is exactly' };
   if (rule.field === 'size') return { greater: 'larger than', less: 'smaller than', equals: 'is exactly' };
   if (rule.field === 'category') return { equals: 'is' };
@@ -70,6 +79,9 @@ function guidance({ field, op }: Rule): string {
     : 'Separate alternatives with commas. Try invoice, annual report, budget.';
   if (op === 'glob') return 'Use * for any number of characters and ? for a single character.';
   if (op === 'regex' || op === 'not_regex') return 'Use a regular expression without surrounding slashes. ^ matches the start and $ the end.';
+  if (field === 'name_or_content') return 'Checks the name first, then reads text in ' + contentFormats + ' files if needed.';
+  if (field === 'content') return (op === 'not_contains' ? 'Exclude this phrase from ' : 'Find this phrase in ') +
+    contentFormats + ' files. Content searches use Thorough mode.';
   if (field === 'stem') return 'Matches the name without its final extension. For report.pdf, enter report.';
   if (field === 'folder') return 'Search the names of containing folders. Use Path to include the item name.';
   if (field === 'path') return 'Search the full path, including the item name.';
@@ -85,6 +97,7 @@ function placeholder({ field, op }: Rule) {
   if (op === 'contains_all' || op === 'words') return 'annual report';
   if (op === 'glob') return field === 'extension' ? 'doc*' : '*report*';
   if (op === 'regex' || op === 'not_regex') return 'Regular expression';
+  if (isContentField(field)) return 'Enter a phrase';
   return field === 'extension' ? 'pdf' : field === 'path' ? 'Path' : field === 'folder' ? 'Folder name' : 'File or folder name';
 }
 
@@ -270,13 +283,20 @@ export function RuleEditor(props: Props) {
   };
   const insertRule = (index: number) => {
     focusNext.current = { index, control: 'attribute' };
-    setRules(list => [...list.slice(0, index), { field: 'name', op: 'contains', value: '' }, ...list.slice(index)]);
+    setRules(list => [...list.slice(0, index), { field: props.scope, op: 'contains', value: '' }, ...list.slice(index)]);
   };
   const removeRule = (index: number, count = 1) => {
     focusNext.current = { index: Math.min(index, rules.length - count - 1), control: 'attribute' };
     setRules(list => list.filter((_, i) => i < index || i >= index + count));
   };
   const fieldChanged = (index: number, field: string) => {
+    const current = rules[index];
+    // Changing where to look needn't discard an already entered phrase.
+    if ((current.field === 'name' || isContentField(current.field)) && (field === 'name' || isContentField(field))) {
+      const allowed = operators({ ...current, field });
+      change(index, { field, op: Object.hasOwn(allowed, current.op) ? current.op : 'contains' });
+      return;
+    }
     if (dateFields.includes(field) && dateFields.includes(rules[index].field)) {
       change(index, { field });
       return;

@@ -117,7 +117,28 @@ try {
     await selectedPreset('Classic');
     await closeAppearance(action, toolbar, density);
   }
-  await writeFile(join(output, 'native-smoke.json'), JSON.stringify({packagedActivation:true,metadataSearch:true,naturalLanguageRules:true,unicodeFileNames:true,csvFormulaEscaping:true,favorites:true,recentFolders:true,resultFilter:true,compactRows:true,openFolder:true,indexStatus,appearanceRoundTrip:true},null,2));
+
+  // The phrase exists only inside this file. Run after the metadata and
+  // screenshot checks so their fixture sizes and search state stay unchanged.
+  const phrase = 'amber lantern';
+  await writeFile(join(fixture, 'Project notes.txt'), 'Design review\r\nUse an amber lantern for the opening scene.\r\n');
+  await page.getByRole('button', {name:'Clear all', exact:true}).click();
+  await page.getByRole('combobox', {name:'Search scope', exact:true}).selectOption('content');
+  await query.fill(phrase);
+  assert.equal(await page.getByRole('combobox', {name:'Search mode'}).inputValue(), 'thorough');
+  await query.press('Enter');
+  await status.filter({hasText:/Finished · 1 match\b/}).waitFor();
+  const note = results.locator('.row').filter({hasText:'Project notes.txt'});
+  const highlight = note.locator('.inline-preview mark');
+  await highlight.waitFor();
+  assert.equal(await highlight.textContent(), phrase);
+  await note.click();
+  const matches = page.getByRole('tabpanel', {name:'Matches', exact:true});
+  await matches.waitFor();
+  assert.equal(await matches.locator('.preview-location').textContent(), 'Line 2');
+  assert.equal(await matches.locator('.match-excerpt mark').textContent(), phrase);
+  assert.match(await matches.locator('.match-excerpt').textContent(), /for the opening scene/);
+  await writeFile(join(output, 'native-smoke.json'), JSON.stringify({packagedActivation:true,metadataSearch:true,naturalLanguageRules:true,unicodeFileNames:true,csvFormulaEscaping:true,favorites:true,recentFolders:true,resultFilter:true,compactRows:true,openFolder:true,indexStatus,appearanceRoundTrip:true,contentSearch:true,highlightedExcerpt:true},null,2));
 } catch (error) {
   if (page) {
     await page.screenshot({path:join(output, 'failure.png')}).catch(()=>{});

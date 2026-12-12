@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { IMAGE_EXTENSIONS } from '../parser.mjs';
 import { resolveRule } from '../filterRules';
 import {
-  Check, CalendarDays, FileText, FolderOpen, HardDrive, Image, LoaderCircle,
+  Check, CalendarDays, FileText, FileSpreadsheet, FileType, NotebookText, FolderOpen, HardDrive, Image, LoaderCircle,
   RotateCcw, Search, SearchX, SlidersHorizontal, X,
 } from 'lucide-react';
 
@@ -21,10 +21,19 @@ export const presets = [
     rule: () => ({ field: 'size', op: 'greater', value: '100000000' }) },
   { id: 'folders', name: 'Folders only', hint: '', icon: FolderOpen,
     rule: () => ({ field: 'kind', op: 'equals', value: 'folder' }) },
+  { id: 'docx', name: 'Word documents', hint: 'DOCX body and tables', icon: FileType,
+    rule: () => ({ field: 'extension', op: 'equals', value: 'docx' }) },
+  { id: 'text', name: 'Text & Markdown', hint: 'TXT, MD and Markdown', icon: NotebookText,
+    rule: () => ({ field: 'extension', op: 'equals_any', value: 'txt, md, markdown' }) },
+  { id: 'csv', name: 'Delimited text', hint: 'CSV and TSV files', icon: FileSpreadsheet,
+    rule: () => ({ field: 'extension', op: 'equals_any', value: 'csv, tsv' }) },
 ];
+const documentPresets = presets.filter(p => ['pdf', 'docx', 'text', 'csv'].includes(p.id));
+const defaultPresets = presets.slice(0, 4);
 
-export function EmptyResults({ phase, filtered, dirty, hasRules, error, onClearFilter, onEdit, onPreset, isApplied, onStart, onChoose, canRun }: {
+export function EmptyResults({ phase, filtered, dirty, hasRules, error, documents, onClearFilter, onEdit, onPreset, isApplied, onStart, onChoose, canRun }: {
   phase: SearchPhase; filtered: boolean; dirty: boolean; hasRules: boolean; error: string;
+  documents: boolean;
   onClearFilter: () => void; onEdit: () => void; onPreset: (id: string) => void;
   onStart: () => void; onChoose: () => void; canRun: boolean; isApplied: (id: string) => boolean;
 }) {
@@ -41,6 +50,7 @@ export function EmptyResults({ phase, filtered, dirty, hasRules, error, onClearF
       <SearchX />
       <h2>{failed ? 'Couldn’t start the search' : phase === 'stopped' ? 'Search stopped' : 'No matches found'}</h2>
       <p>{failed ? error : phase === 'stopped' ? 'Run the search again to see all matches.' : 'Try a different folder or change your search criteria.'}</p>
+      {documents && phase === 'finished' && <p>Scanned images need OCR. Only readable document text is searched.</p>}
       <div className="empty-actions">
         <button className="secondary" onClick={onChoose}><FolderOpen />Change folder</button>
         {hasRules && <button className="secondary" onClick={onEdit}><SlidersHorizontal />Edit rules</button>}
@@ -50,11 +60,12 @@ export function EmptyResults({ phase, filtered, dirty, hasRules, error, onClearF
   }
   return <div className="quick-start">
     <div className="quick-heading">
-      <h2>{hasRules ? 'Refine your search' : 'Quick searches'}</h2>
-      <p>{hasRules ? 'Add a filter or press Enter to search.' : 'Choose a starting point or type a filename above.'}</p>
+      <h2>{documents ? 'Search inside documents' : hasRules ? 'Refine your search' : 'Quick searches'}</h2>
+      <p>{documents ? 'Enter a phrase above. Optionally narrow the search to one format.' :
+        hasRules ? 'Add a filter or press Enter to search.' : 'Choose a starting point or type a filename above.'}</p>
     </div>
     <div className="presets">
-      {presets.slice(0, 4).map(({ id, name, hint, icon: Icon }) => {
+      {(documents ? documentPresets : defaultPresets).map(({ id, name, hint, icon: Icon }) => {
         const active = isApplied(id);
         return <button key={id} aria-pressed={active} onClick={() => onPreset(id)} className={'preset ' + id}>
           <span className="preset-icon"><Icon /></span>

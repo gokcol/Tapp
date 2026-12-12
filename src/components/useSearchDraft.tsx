@@ -1,10 +1,10 @@
 import { useMemo, useState } from 'react';
-import { IMAGE_EXTENSIONS, packs, parse, validatePattern } from '../parser.mjs';
+import { packs, parse, validatePattern } from '../parser.mjs';
 import { uniqueFolders } from '../locations.mjs';
 import { Rule, presets } from './SearchTools';
 import {
-  additionalRules, CustomFilter, FilterRule, isBound, nameKey, resolveRule,
-  ruleDefaults, ruleTemplates, searchRules, validCustomFilter, validFilterRule, validRule,
+  additionalRules, CustomFilter, FilterRule, isBound, isContentField, nameKey, resolveRule,
+  ruleDefaults, ruleTemplates, searchRules, searchScopes, validCustomFilter, validFilterRule, validRule,
 } from '../filterRules';
 
 const defaults = {
@@ -63,21 +63,26 @@ export function useSearchDraft(
   const [manual, setManual] = useState<FilterRule[]>([]);
   const [advanced, setAdvanced] = useState(false);
   const { language, mode, ...ruleOptions } = options;
-  const { any, hidden, packages, sensitive, depth, diacritics, trash, folderSizes, limit } = ruleOptions;
+  const { scope, any, hidden, packages, sensitive, depth, diacritics, trash, folderSizes, limit } = ruleOptions;
   const languages = { ...packs, ...custom };
 
   // Derive the preview and the request from the same snapshot. Toggling the
   // editor or receiving a batch of results must never re-interpret the query.
   function interpret(now: Date) {
-    const { rules: inferred, range } = parse(text, language, now, custom);
+    // A content phrase can itself be a filename, date or search expression.
+    // Keep it literal, including quotes and spaces, even in combined scope.
+    const { rules: inferred, range } = scope === 'name' ? parse(text, language, now, custom) : {
+      rules: text.trim() ? [{ field: scope, op: 'contains', value: text }] : [], range: undefined,
+    };
     const templates = [...ruleTemplates(inferred, range), ...manual];
     const rules: Rule[] = [...inferred, ...manual.map(rule => resolveRule(rule, now))];
     return { inferred, templates, rules };
   }
   const { inferred, templates, rules } = useMemo(() => interpret(referenceTime),
-    [text, language, custom, manual, referenceTime]);
+    [text, scope, language, custom, manual, referenceTime]);
+  const contentSearch = isContentField(scope) || rules.some(rule => isContentField(rule.field));
   const query = {
-    roots, rules: searchRules(rules, referenceTime), mode: folderSizes ? 'thorough' : mode, language,
+    roots, rules: searchRules(rules, referenceTime), mode: folderSizes || contentSearch ? 'thorough' : mode, language,
     any, hidden, packages, case_sensitive: sensitive, max_depth: depth,
     diacritics_sensitive: diacritics, include_trash: trash, calculate_folder_sizes: folderSizes, result_limit: limit,
   };
@@ -138,8 +143,10 @@ export function useSearchDraft(
     const next = preset.rule();
     // Two mutually exclusive extension presets would always return zero in ALL mode.
     const replace = !any && next.field === 'extension' ? rules.findIndex(rule =>
-      rule.field === 'extension' && ((rule.op === 'equals' && rule.value === 'pdf') ||
-        (rule.op === 'regex' && rule.value === IMAGE_EXTENSIONS))) : -1;
+      rule.field === 'extension' && presets.some(p => {
+        const candidate = p.rule();
+        return candidate.field === rule.field && candidate.op === rule.op && candidate.value === rule.value;
+      })) : -1;
     if (replace >= 0) editRules(list => list.map((rule, i) => i === replace ? next : rule));
     else setManual(current => [...current, next]);
   }
@@ -199,7 +206,8 @@ export function useSearchDraft(
       setManual(filter.rules);
     }
     const { name: _name, rules: _rules, ...savedOptions } = filter;
-    setOptions({ ...savedOptions, language, mode });
+    // Adding a filter must not reinterpret text already in the search box.
+    setOptions({ ...savedOptions, language, mode, scope: add && text ? scope : filter.scope });
     setAdvanced(false);
     notify('Applied “' + filter.name + '” · Press Enter to search');
   }
@@ -207,6 +215,7 @@ export function useSearchDraft(
   function restore(search: Saved) {
     // 1.0 saved only a name and the evaluated rules. Never interpret that label.
     const opts = { ...defaults, ...search.options };
+    if (!Object.hasOwn(searchScopes, opts.scope)) opts.scope = defaults.scope;
     if (Object.hasOwn(languages, opts.language) && typeof search.text === 'string' &&
         Array.isArray(search.manual) && search.manual.every(validFilterRule)) {
       setText(search.text);
@@ -223,9 +232,10 @@ export function useSearchDraft(
 
   return {
     text, setText, languages, importPack, query, forRun, advanced, setAdvanced, modifiers, hasCriteria, addPreset, presetIndex, clear,
+    scope, setScope: changeOption('scope'), contentSearch,
     mode: query.mode, setMode: changeOption('mode'), language, setLanguage: changeOption('language'),
     editor: {
-      rules, setRules: editRules, advanced, setAdvanced, templates,
+      rules, setRules: editRules, advanced, setAdvanced, templates, scope,
       any, setAny: changeOption('any'), hidden, setHidden: changeOption('hidden'),
       packages, setPackages: changeOption('packages'), sensitive, setSensitive: changeOption('sensitive'),
       depth, setDepth: changeOption('depth'),

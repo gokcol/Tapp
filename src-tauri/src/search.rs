@@ -1,4 +1,7 @@
-use crate::matcher::Matcher;
+use crate::matcher::{
+    content::{DocumentScan, Matches},
+    Matcher,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -49,6 +52,8 @@ fn default_diacritics() -> bool {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct FileEntry {
+    #[serde(flatten, skip_deserializing)]
+    pub matches: Option<Box<Matches>>,
     pub name: String,
     pub path: String,
     pub extension: String,
@@ -81,7 +86,11 @@ pub fn validate(q: &Query) -> Result<Matcher, String> {
     if q.calculate_folder_sizes && q.mode != "thorough" {
         return Err("Folder totals require a thorough scan.".into());
     }
-    Matcher::compile(q)
+    let matcher = Matcher::compile(q)?;
+    if matcher.has_content() && q.mode != "thorough" {
+        return Err("Content search requires a thorough scan.".into());
+    }
+    Ok(matcher)
 }
 
 pub(crate) fn kind(m: &Metadata) -> &'static str {
@@ -101,6 +110,7 @@ fn entry(p: &Path, m: &Metadata) -> FileEntry {
         .to_string_lossy()
         .into_owned();
     FileEntry {
+        matches: None,
         name,
         path: p.to_string_lossy().into_owned(),
         extension: p
@@ -356,7 +366,7 @@ struct FolderTotal {
 fn finish_folders(
     stack: &mut Vec<FolderTotal>,
     depth: usize,
-    matcher: &Matcher,
+    documents: &mut DocumentScan,
     visit: &mut impl FnMut(Option<FileEntry>, &'static str) -> bool,
 ) -> bool {
     while stack.last().is_some_and(|folder| folder.depth >= depth) {
@@ -364,9 +374,9 @@ fn finish_folders(
         if let Some(parent) = stack.last_mut() {
             parent.bytes = parent.bytes.saturating_add(folder.bytes);
         }
-        let row = matcher
-            .matches_path(&folder.path, &folder.meta, Some(folder.bytes))
-            .then(|| {
+        let row = documents
+            .check(&folder.path, &folder.meta, Some(folder.bytes), false)
+            .map(|_| {
                 let mut row = entry(&folder.path, &folder.meta);
                 row.size = folder.bytes;
                 row
@@ -381,7 +391,7 @@ fn finish_folders(
 fn scan(
     root: &Path,
     q: &Query,
-    matcher: &Matcher,
+    documents: &mut DocumentScan,
     cancel: &AtomicBool,
     skipped: &mut usize,
     visit: &mut impl FnMut(Option<FileEntry>, &'static str) -> bool,
@@ -405,7 +415,7 @@ fn scan(
             continue;
         };
         let depth = item.depth();
-        if !finish_folders(&mut stack, depth, matcher, visit) {
+        if !finish_folders(&mut stack, depth, documents, visit) {
             return false;
         }
         let path = item.path();
@@ -413,7 +423,7 @@ fn scan(
         // A directory with a non-matching name can still contain hits. Totals
         // also need every included file, even ones the search will reject.
         let prefilter = !is_dir && !q.calculate_folder_sizes;
-        if prefilter && !matcher.could_match_path(path) {
+        if prefilter && !documents.matcher.could_match_path(path) {
             if !visit(None, "filesystem") {
                 return false;
             }
@@ -473,16 +483,18 @@ fn scan(
                 parent.bytes = parent.bytes.saturating_add(meta.len());
             }
         }
-        let matches = if prefilter {
-            matcher.matches_after_path(path, &meta, None)
-        } else {
-            matcher.matches_path(path, &meta, None)
-        };
-        if !visit(matches.then(|| entry(path, &meta)), "filesystem") {
+        let row = documents
+            .check(path, &meta, None, prefilter)
+            .map(|evidence| {
+                let mut row = entry(path, &meta);
+                row.matches = evidence;
+                row
+            });
+        if !visit(row, "filesystem") {
             return false;
         }
     }
-    !cancel.load(Ordering::Relaxed) && finish_folders(&mut stack, 0, matcher, visit)
+    !cancel.load(Ordering::Relaxed) && finish_folders(&mut stack, 0, documents, visit)
 }
 
 // Tauri serializes events synchronously. Borrow the worker's batch until
@@ -584,11 +596,12 @@ pub fn run(
             }
         }
         if q.mode != "fast" && more {
+            let mut documents = DocumentScan::new(&matcher, &cancel, overlaps);
             for root in &q.roots {
                 if !scan(
                     Path::new(root),
                     &q,
-                    &matcher,
+                    &mut documents,
                     &cancel,
                     &mut skipped,
                     &mut visit,
@@ -596,6 +609,7 @@ pub fn run(
                     break;
                 }
             }
+            warnings.extend(documents.warnings());
         }
     }
     if !batch.is_empty() {
@@ -617,6 +631,7 @@ pub fn run(
 }
 #[cfg(test)]
 mod tests {
+    mod documents;
     use super::*;
     fn query(root: String) -> Query {
         Query {
@@ -998,6 +1013,7 @@ mod tests {
     #[test]
     fn wildcard_size_and_unknown_dates() {
         let f = FileEntry {
+            matches: None,
             name: "Report.PDF".into(),
             path: "/Report.PDF".into(),
             extension: "pdf".into(),

@@ -4,7 +4,12 @@ import {
   FileText, FileVideo2, Folder, FolderOpen, Link2, ListMinus, Search, Star,
 } from 'lucide-react';
 
-export type FileRow = { name: string; path: string; extension: string; kind: string; size: number; modified: number; created: number | null; accessed: number | null };
+export type MatchPreview = { before: string; hit: string; after: string; location: string };
+export type FileRow = {
+  name: string; path: string; extension: string; kind: string; size: number;
+  modified: number; created: number | null; accessed: number | null;
+  previews?: MatchPreview[]; match_count?: number;
+};
 export type FileActions = {
   onOpen: (path: string) => Promise<void>;
   onReveal: (path: string) => Promise<void>;

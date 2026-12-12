@@ -283,6 +283,8 @@ const button = (name, within = container) => {
   return found;
 };
 const queryInput = () => container.querySelector('[aria-label="Search query"]');
+const queryScope = () => container.querySelector('[aria-label="Search scope"]');
+const searchMode = () => container.querySelector('[aria-label="Search mode"]');
 const ruleControl = (name, index = 1) => container.querySelector(`[aria-label="Rule ${index}"] [aria-label="${name}"]`);
 const searchOption = name => {
   const label = [...container.querySelectorAll('.options label')].find(el => el.textContent.trim() === name);
@@ -482,6 +484,82 @@ test('typing and clearing update the visible rules before the search runs', asyn
   assert.equal(document.activeElement, queryInput());
   await click(button('Search'));
   assert.deepEqual(lastSearch().query.rules, []);
+});
+
+test('content scopes keep filenames, dates and quotes literal while Name interprets the same input', async () => {
+  const phrase = 'PDFs modified last month "annual"';
+  assert.deepEqual([...queryScope().options].map(o => o.textContent), ['Name', 'Content', 'Name + Content']);
+  assert.equal(queryScope().value, 'name');
+  await change(searchMode(), 'fast');
+  await change(queryInput(), phrase);
+  assert.ok(button('Rules (4)'));
+  for (const field of ['content', 'name_or_content']) {
+    await change(queryScope(), field);
+    assert.equal(searchMode().value, 'thorough');
+    assert.equal(searchMode().disabled, true);
+    assert.match(container.querySelector('.mode').title, /content/i);
+    assert.equal(container.querySelectorAll('.rule-chip').length, 1);
+    await press(queryInput(), 'Enter');
+    assert.deepEqual(lastSearch().query.rules, [{ field, op: 'contains', value: phrase }]);
+    assert.equal(lastSearch().query.mode, 'thorough');
+    await results([]);
+  }
+  await change(queryScope(), 'name');
+  assert.equal(searchMode().value, 'fast');
+  assert.equal(searchMode().disabled, false);
+  await click(button('Search'));
+  assert.deepEqual(lastSearch().query.rules.map(r => r.field), ['extension', 'modified', 'modified', 'name']);
+});
+
+test('manual content rules offer compatible comparisons and keep the selected mode until the last restriction is removed', async () => {
+  await change(searchMode(), 'fast');
+  await change(queryInput(), 'PDFs');
+  await click(button('Rules (1)'));
+  await click(button('Add rule'));
+  await change(ruleControl('Attribute', 2), 'content');
+  const operators = () => [...ruleControl('Operator', 2).options].map(o => o.value).sort();
+  const positive = ['contains', 'contains_all', 'contains_any', 'regex', 'words'];
+  assert.deepEqual(operators(), [...positive, 'not_contains', 'not_regex'].sort());
+  assert.match(container.querySelector('.rule-guide').textContent, /PDF, DOCX, TXT, Markdown and CSV/);
+  await change(ruleControl('Operator', 2), 'not_regex');
+  await change(ruleControl('Value', 2), 'preliminary draft');
+  await click(button('Search'));
+  assert.equal(lastSearch().query.mode, 'thorough');
+  assert.deepEqual(lastSearch().query.rules[1], { field: 'content', op: 'not_regex', value: 'preliminary draft' });
+  await results([]);
+  await change(ruleControl('Attribute', 2), 'name_or_content');
+  assert.deepEqual(operators(), positive);
+  assert.equal(ruleControl('Operator', 2).value, 'contains');
+  assert.equal(ruleControl('Value', 2).value, 'preliminary draft');
+  await click(button('Search options'));
+  await click(searchOption('Calculate folder sizes'));
+  await click(ruleControl('Remove rule', 2));
+  assert.equal(searchMode().disabled, true);
+  await click(searchOption('Calculate folder sizes'));
+  assert.equal(searchMode().disabled, false);
+  assert.equal(searchMode().value, 'fast');
+});
+
+test('blank content queries and empty manual expressions cannot start or be saved', async () => {
+  for (const field of ['content', 'name_or_content']) {
+    await change(queryScope(), field);
+    await change(queryInput(), '  ');
+    await click(button('Search'));
+    assert.match(container.querySelector('footer').textContent, /enter text/i);
+    assert.equal(document.activeElement, queryInput());
+    await click(button('Save search'));
+    assert.equal(container.querySelector('dialog[open]'), null);
+  }
+  await click(button('Rules (0)'));
+  await click(button('Add rule'));
+  assert.equal(ruleControl('Attribute').value, 'name_or_content');
+  await change(ruleControl('Operator'), 'regex');
+  await change(ruleControl('Value'), '  ');
+  await click(button('Search'));
+  assert.match(container.querySelector('footer').textContent, /rule 1/i);
+  await click(button('Save as filter'));
+  assert.equal(container.querySelector('dialog[open]'), null);
+  assert.equal(searches().length, 0);
 });
 
 test('Enter runs once from a query or rule input and ignores IME composition', async () => {
@@ -816,6 +894,35 @@ test('a saved rolling period remains a single rule, clamps to month end and adva
   assert.doesNotMatch(container.textContent, /Showing previous results/);
 });
 
+test('a custom content filter restores its scope and can also narrow an existing filename search', async () => {
+  const phrase = 'last week';
+  await change(queryScope(), 'content');
+  await change(queryInput(), phrase);
+  await click(button('Rules (1)'));
+  await saveFilter('Project notes');
+  await unmount();
+  await mount();
+  await change(searchMode(), 'fast');
+  await click(button('Project notes'));
+  assert.equal(queryScope().value, 'content');
+  assert.equal(queryInput().value, '');
+  await click(button('Search'));
+  const content = { field: 'content', op: 'contains', value: phrase };
+  assert.deepEqual(lastSearch().query.rules, [content]);
+  await results([]);
+  await click(button('Clear all'));
+  assert.equal(queryScope().value, 'name');
+  assert.equal(searchMode().value, 'fast');
+  await change(queryInput(), 'PDFs');
+  await click(button('Project notes'));
+  await click(button('Add to rules'));
+  assert.equal(queryScope().value, 'name');
+  assert.equal(queryInput().value, 'PDFs');
+  await click(button('Search'));
+  assert.equal(lastSearch().query.mode, 'thorough');
+  assert.deepEqual(lastSearch().query.rules, [{ field: 'extension', op: 'equals', value: 'pdf' }, content]);
+});
+
 test('legacy custom filters keep their rules and use defaults for new settings', async () => {
   await unmount();
   const legacy = {
@@ -824,7 +931,9 @@ test('legacy custom filters keep their rules and use defaults for new settings',
   };
   localStorage.setItem('myfind-custom-filters', JSON.stringify([legacy]));
   await mount();
+  await change(queryScope(), 'content');
   await click(button('Work in progress'));
+  assert.equal(queryScope().value, 'name');
   await click(button('Search'));
   assert.deepEqual(lastSearch().query, {
     roots: ['/sample'], rules: legacy.rules, mode: 'hybrid', language: 'en', any: false, hidden: true,
@@ -1006,12 +1115,39 @@ test('a search saved before the first run restores its scope, rules, language an
   });
 });
 
+test('a saved Name + Content search restores literal text, extra filters and the original mode preference', async () => {
+  await change(searchMode(), 'fast');
+  await change(queryScope(), 'name_or_content');
+  const phrase = 'modified last month';
+  await change(queryInput(), phrase);
+  await change(container.querySelector('[aria-label="Add quick filter"]'), 'pdf');
+  await click(button('Save search'));
+  await change(container.querySelector('dialog[open] input'), 'Review notes');
+  await click(button('Save'));
+  await unmount();
+  await mount();
+  await click(button('Review notes'));
+  assert.equal(queryScope().value, 'name_or_content');
+  assert.equal(queryInput().value, phrase);
+  assert.equal(searchMode().disabled, true);
+  await click(button('Search'));
+  assert.deepEqual(lastSearch().query.rules, [
+    { field: 'name_or_content', op: 'contains', value: phrase },
+    { field: 'extension', op: 'equals', value: 'pdf' },
+  ]);
+  await results([]);
+  await change(queryScope(), 'name');
+  assert.equal(searchMode().value, 'fast');
+});
+
 test('legacy saved searches restore stored rules without interpreting the display name', async () => {
   await unmount();
   const legacy = { name: 'Images', roots: ['/archive'], rules: [{ field: 'name', op: 'starts', value: 'IMG_' }] };
   localStorage.setItem('myfind-saved', JSON.stringify([legacy]));
   await mount();
+  await change(queryScope(), 'name_or_content');
   await click(button('Images'));
+  assert.equal(queryScope().value, 'name');
   await click(button('Search'));
   assert.deepEqual(lastSearch().query, {
     roots: legacy.roots, rules: legacy.rules, mode: 'hybrid', any: false, hidden: false, packages: false,
@@ -1252,4 +1388,53 @@ test('system theme tracks OS changes and unsubscribes during a manual override',
     await click(button('Cancel'));
     assert.equal(appearance().scheme, 'light');
   } finally { window.matchMedia = original; }
+});
+test('content previews show literal text, support navigation and never leak excerpts into CSV', async () => {
+  const previews = [
+    { before: '<img src="x"> ', hit: 'İstanbul', after: ' report', location: 'Page 3' },
+    { before: 'Another ', hit: 'İSTANBUL', after: ' document', location: 'Page 7' },
+  ];
+  await change(container.querySelector('[aria-label="Search scope"]'), 'content');
+  await change(queryInput(), 'İstanbul');
+  await press(queryInput(), 'Enter');
+  await results([{ ...makeRow(1), previews, match_count: 7 }, makeRow(2)]);
+  const row = container.querySelector('.row');
+  assert.equal(row.querySelector('.inline-preview mark').textContent, 'İstanbul');
+  await click(row);
+  const details = container.querySelector('.details');
+  assert.equal(button('Matches', details).getAttribute('aria-selected'), 'true');
+  assert.equal(details.querySelector('.match-excerpt img'), null);
+  assert.equal(details.querySelector('.match-excerpt').textContent, '<img src="x"> İstanbul report');
+  assert.match(details.textContent, /7 matches/);
+  assert.equal(button('Previous match').disabled, true);
+  await click(button('Next match'));
+  assert.equal(details.querySelector('.preview-location').textContent, 'Page 7');
+  assert.equal(details.querySelector('mark').textContent, 'İSTANBUL');
+  assert.equal(button('Next match').disabled, true);
+  await click(button('Copy excerpt'));
+  assert.deepEqual(calls.at(-1), { command: 'copy', text: 'Another İSTANBUL document' });
+  await press(button('Matches', details), 'ArrowRight');
+  assert.equal(button('Details', details).getAttribute('aria-selected'), 'true');
+  await click(button('Export'));
+  assert.deepEqual(calls.at(-1).args.rows, [makeRow(1), makeRow(2)]);
+  await click(button('Compact rows'));
+  assert.equal(container.querySelector('.inline-preview'), null);
+  await click(button('Matches', details));
+  assert.equal(details.querySelector('mark').textContent, 'İSTANBUL');
+  await click(container.querySelectorAll('.row')[1]);
+  assert.equal(container.querySelector('.match-preview'), null);
+  assert.equal(container.querySelector('.details [role="tablist"]'), null);
+});
+test('Content quick filters replace incompatible formats while keeping the literal phrase', async () => {
+  await change(container.querySelector('[aria-label="Search scope"]'), 'content');
+  assert.match(container.textContent, /Search inside documents/);
+  await change(queryInput(), 'research');
+  await click(container.querySelector('.preset.docx'));
+  await click(container.querySelector('.preset.text'));
+  await click(container.querySelector('.preset.csv'));
+  await press(queryInput(), 'Enter');
+  assert.deepEqual(lastSearch().query.rules, [
+    { field: 'content', op: 'contains', value: 'research' },
+    { field: 'extension', op: 'equals_any', value: 'csv, tsv' },
+  ]);
 });

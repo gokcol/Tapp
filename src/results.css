@@ -104,6 +104,41 @@
   direction: rtl;
   text-align: left;
 }
+/* Clip context on either side of the hit, keeping the hit in view even
+   when the inspector is open and the name column has narrowed. */
+.filename .inline-preview {
+  display: flex;
+  align-items: baseline;
+  direction: ltr;
+}
+.inline-preview > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+.preview-location {
+  color: var(--accent-text);
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+.inline-preview .preview-location {
+  flex: none;
+  max-width: 34%;
+  margin-right: 7px;
+}
+.inline-preview .preview-before {
+  direction: rtl;
+  max-width: 28%;
+}
+.inline-preview mark { flex: none; max-width: 50%; margin-inline: 2px; }
+.inline-preview .preview-after { flex: 1; }
+.inline-preview mark, .match-excerpt mark {
+  padding-inline: 1px;
+  border-radius: 3px;
+  background: light-dark(#ffe49a, #75551d);
+  color: light-dark(#41290a, #fff6da);
+  font-weight: 600;
+}
 .file-icon {
   display: inline-grid;
   flex: none;
@@ -147,8 +182,28 @@
   font-weight: 600;
   font-size: 1rem;
 }
-.details-header button { padding: 5px; margin-right: -5px; color: var(--muted); }
+.details-header > button { padding: 5px; margin-right: -5px; color: var(--muted); }
 .details-header svg { width: 15px; height: 15px; }
+.details-tabs {
+  display: flex;
+  padding: 2px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--button-radius, 8px);
+  gap: 2px;
+}
+.details-tabs button {
+  padding: 4px 7px;
+  border-radius: var(--button-radius, 6px);
+  font-size: calc(1rem - 1px);
+  font-weight: 550;
+  color: var(--muted);
+}
+.details-tabs button[aria-selected="true"] {
+  background: var(--bg);
+  box-shadow: 0 1px 3px #0002, 0 0 0 1px var(--line);
+  color: var(--accent-text);
+}
 .details-name { margin: 15px 0 17px; overflow-wrap: anywhere; user-select: text; }
 .details-name .file-icon { width: 40px; height: 44px; border-radius: 10px; }
 .details-name .file-icon svg { width: 24px; height: 24px; }
@@ -167,6 +222,48 @@
 .details dt { color: var(--muted); }
 .details dd { margin: 0; overflow-wrap: anywhere; user-select: text; }
 .details .details-path { grid-column: 1 / -1; margin-top: -5px; }
+.match-preview {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+  margin-bottom: 13px;
+}
+.match-navigation, .match-footer, .match-stepper {
+  display: flex;
+  align-items: center;
+  color: var(--muted);
+  font-size: calc(1rem - 1.5px);
+  font-variant-numeric: tabular-nums;
+}
+.match-navigation, .match-footer {
+  justify-content: space-between;
+  gap: 2px 6px;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.match-stepper { gap: 3px; margin-right: -5px; }
+.match-preview button {
+  padding: 5px;
+  gap: 5px;
+  border-radius: var(--button-radius, 6px);
+  color: var(--accent-text);
+  font-weight: 550;
+}
+.match-preview button svg { width: 15px; height: 15px; }
+.match-footer button { margin-right: -5px; }
+.match-excerpt {
+  margin-block: 6px;
+  padding: 9px 10px;
+  border-radius: 7px;
+  background: var(--panel);
+  font-size: 1rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  tab-size: 3;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.details [role="tabpanel"]:not([hidden]) + .file-actions-primary { margin-bottom: 9px; }
 
 .file-actions { display: flex; flex-direction: column; gap: 2px; }
 .file-actions button {
@@ -229,6 +326,10 @@
   .listing .columns, .listing .row { --result-columns: minmax(0, 1fr); }
   .listing .column-size { display: none; }
 }
+@container (max-width: 24rem) {
+  .inline-preview .preview-location { display: none; }
+  .inline-preview mark { max-width: 68%; }
+}
 @media (max-width: 900px) {
   .details { width: calc(218px + 8 * var(--text-step, 0px)); padding-inline: 14px; }
 }
@@ -238,4 +339,6 @@
   .details-name { margin-block: 6px 10px; }
   .details dl { margin-block: 9px 7px; padding-block: 9px; }
   .details .file-actions button { padding-block: 6px; }
+  .match-preview { padding-top: 4px; margin-bottom: 8px; }
+  .match-excerpt { padding: 6px 8px; margin-block: 3px; }
 }

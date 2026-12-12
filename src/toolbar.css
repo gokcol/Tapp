@@ -12,6 +12,23 @@
 .search-tools .mode:has(select:disabled) { opacity: .7; }
 .search-tools .mode select:disabled { cursor: default; }
 
+/* Scope changes the meaning of the input, so its name stays visible in both toolbar styles. */
+.search-header .searchbox { padding-left: 6px; gap: 10px; }
+.searchbox .query-scope {
+  flex: none;
+  gap: 6px;
+  padding: 8px 9px;
+  color: var(--accent-text);
+  background: var(--tint);
+  font-size: calc(1rem - .5px);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.searchbox .query-scope:hover { background: color-mix(in srgb, var(--accent) 10%, var(--tint)); }
+.searchbox .query-scope svg:last-of-type { color: currentColor; }
+.searchbox .query-scope select { background: var(--bg); color: var(--ink); font-weight: 400; }
+.searchbox input::placeholder { text-overflow: ellipsis; }
+
 /* Label visibility never changes the native buttons, selects or file picker. */
 :root[data-toolbar="icons"] .search-header .toolbar-label { display: none; }
 :root[data-toolbar="icons"] .search-tools .clear-all svg { display: block; }
@@ -46,6 +63,8 @@
 }
 
 @media (max-width: 940px) {
+  .search-header .searchbox { gap: 7px; }
+  .searchbox .query-scope { gap: 4px; padding-inline: 6px; }
   .search-tools { column-gap: 2px; }
   .search-tools :is(button, .choice) { padding-inline: 5px; }
 }

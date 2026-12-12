@@ -5,11 +5,14 @@ import {
 } from 'lucide-react';
 import { presets } from './SearchTools';
 import { LocationPicker } from './LocationPicker';
-import type { CustomFilter } from '../filterRules';
+import { contentFormats, type CustomFilter, type SearchScope, searchScopes } from '../filterRules';
 
 type Props = {
   text: string;
   setText: (value: string) => void;
+  scope: SearchScope;
+  setScope: (value: SearchScope) => void;
+  contentSearch: boolean;
   mode: string;
   setMode: (mode: string) => void;
   language: string;
@@ -58,19 +61,29 @@ const examples: Record<string, string> = {
   tr: 'Geçen ay değiştirilen PDF dosyaları',
 };
 
+const scopeHelp: Record<SearchScope, string> = {
+  name: 'Search filenames or describe the files you want in the selected language.',
+  content: 'Find the exact phrase in ' + contentFormats + ' files.',
+  name_or_content: 'Check the filename first, then look for the phrase in ' + contentFormats + ' files.',
+};
+
 export function SearchBar({
-  text, setText, mode, setMode, language, setLanguage, ready, busy, onStart, onStop, onFocusResults,
+  text, setText, scope, setScope, contentSearch, mode, setMode, language, setLanguage, ready, busy, onStart, onStop, onFocusResults,
   onChooseLocation, roots, inputRef, languages, onImportPack, advanced, ruleCount,
   onToggleRules, children, onPreset, onClear, hasCriteria, onSave, onAppearance, sidebar, onToggleSidebar,
   filters, onApplyFilter, onSaveFilter, favorites, recent, onSelect, folderSizes,
 }: Props) {
   const currentMode = modes.find(([key]) => key === mode)!;
-  const modeTitle = 'Search mode · ' + currentMode[1] + ' · ' + (folderSizes
-    ? 'Turn off Calculate folder sizes in Search options to change mode.' : currentMode[2]);
+  const scopeDescription = React.useId();
+  const modeHelp = contentSearch && folderSizes ? 'Content searches and folder totals both require Thorough mode.'
+    : contentSearch ? 'Content searches require Thorough mode. Select Name and remove content rules to change mode.'
+    : folderSizes ? 'Turn off Calculate folder sizes in Search options to change mode.' : currentMode[2];
+  const modeTitle = 'Search mode · ' + currentMode[1] + ' · ' + modeHelp;
   const languageTitle = 'Search language · ' + languages[language].name;
   const rulesTitle = 'Rules (' + ruleCount + ')';
   const mac = /Mac/.test(navigator.platform);
-  const placeholder = examples[language] ? 'Filename or “' + examples[language] + '”' : 'Filename or search phrase…';
+  const placeholder = scope !== 'name' ? 'Enter a phrase…' : ruleCount ? 'Add a filename or search phrase…' :
+    examples[language] ? 'Filename or “' + examples[language] + '”' : 'Filename or search phrase…';
 
   return <header className="search-header">
     <div className="workspace-bar">
@@ -87,14 +100,21 @@ export function SearchBar({
     </div>
 
     <div className="searchbox">
-      <Search />
+      <label className="choice query-scope" title={scopeHelp[scope]}>
+        <Search /><span>{searchScopes[scope]}</span><ChevronDown />
+        <select aria-label="Search scope" aria-describedby={scopeDescription} value={scope}
+          onChange={e => setScope(e.target.value as SearchScope)}>
+          {Object.entries(searchScopes).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+        </select>
+      </label>
+      <span hidden id={scopeDescription}>{scopeHelp[scope]}</span>
       <input ref={inputRef} autoFocus value={text} spellCheck={false} autoComplete="off"
         onChange={e => setText(e.target.value)}
         onKeyDown={e => {
           if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); onStart(); }
           else onFocusResults(e);
         }}
-        aria-label="Search query" placeholder={ruleCount ? 'Add a filename or search phrase…' : placeholder}
+        aria-label="Search query" aria-describedby={scopeDescription} placeholder={placeholder}
       />
       {text && <button className="icon-only" aria-label="Clear query" title="Clear query"
         onClick={() => { setText(''); inputRef.current?.focus(); }}><X /></button>}
@@ -133,7 +153,7 @@ export function SearchBar({
       <div className="search-preferences">
         <label className="choice mode" title={modeTitle}>
           <Layers /><span className="toolbar-label">{currentMode[1]}</span><ChevronDown />
-          <select aria-label="Search mode" disabled={folderSizes} value={mode} onChange={e => setMode(e.target.value)}>
+          <select aria-label="Search mode" disabled={folderSizes || contentSearch} value={mode} onChange={e => setMode(e.target.value)}>
             {modes.map(([key, title, detail]) => <option key={key} value={key}>{title} · {detail}</option>)}
           </select>
         </label>

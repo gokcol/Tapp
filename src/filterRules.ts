@@ -5,12 +5,21 @@ import type { Rule } from './components/SearchTools';
 // editor remain ordinary timestamp rules. 'week' is the 1.0 preview shortcut.
 type RelativeBound = { field: string; op: string; period: 'week' | 'month' };
 export type FilterRule = Rule | RelativeBound | 'week';
+export const searchScopes = { name: 'Name', content: 'Content', name_or_content: 'Name + Content' };
+export const contentFormats = 'PDF, DOCX, TXT, Markdown and CSV';
+export type SearchScope = keyof typeof searchScopes;
+
+export function isContentField(field: string) {
+  return field === 'content' || field === 'name_or_content';
+}
+
 export type RuleOptions = {
+  scope: SearchScope;
   any: boolean; sensitive: boolean; hidden: boolean; packages: boolean; depth: number;
   diacritics: boolean; trash: boolean; folderSizes: boolean; limit: number;
 };
 export const ruleDefaults: RuleOptions = {
-  any: false, sensitive: false, hidden: false, packages: false, depth: 100,
+  scope: 'name', any: false, sensitive: false, hidden: false, packages: false, depth: 100,
   diacritics: true, trash: false, folderSizes: false, limit: 50_000,
 };
 export type CustomFilter = RuleOptions & { name: string; rules: FilterRule[] };
@@ -35,6 +44,7 @@ export function validFilterRule(rule: FilterRule) {
 
 export function validCustomFilter(filter: CustomFilter) {
   return filter && typeof filter.name === 'string' && filter.name.trim() &&
+    Object.hasOwn(searchScopes, filter.scope) &&
     Array.isArray(filter.rules) && filter.rules.length > 0 && filter.rules.every(validFilterRule) &&
     [filter.any, filter.hidden, filter.packages, filter.sensitive, filter.diacritics, filter.trash,
       filter.folderSizes].every(v => typeof v === 'boolean') &&

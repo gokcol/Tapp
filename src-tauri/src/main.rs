@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod document;
 mod locations;
 mod matcher;
 mod search;
@@ -138,6 +139,7 @@ mod tests {
     #[test]
     fn streaming_csv_preserves_escaping_unicode_and_missing_dates() {
         let rows = vec![FileEntry {
+            matches: None,
             name: "=a,\"é\"\n.txt".into(),
             path: "/text/\"\"".into(),
             size: 42,

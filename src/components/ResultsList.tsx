@@ -1,7 +1,7 @@
 import React from 'react';
 import { ArrowDown, ArrowUp, Ellipsis } from 'lucide-react';
 import { containingFolder } from '../locations.mjs';
-import { ResultActions, FileActions, FileIcon, FileRow, fileSize } from './ResultActions';
+import { ResultActions, FileActions, FileIcon, FileRow, fileSize, MatchPreview } from './ResultActions';
 
 type Props = {
   rows: FileRow[];
@@ -28,6 +28,20 @@ const ROW_HEIGHTS = {
   extra: { normal: 66, compact: 46 },
 };
 const dates = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+
+function InlinePreview({ preview }: { preview: MatchPreview }) {
+  // Keep virtualized rows on one line. The inspector preserves the original
+  // whitespace for reading and copying the excerpt.
+  const singleLine = (s: string) => s.replace(/\s+/gu, ' ');
+  return (
+    <small className="inline-preview">
+      <span className="preview-location">{preview.location}</span>
+      <span className="preview-before"><bdi>{singleLine(preview.before)}</bdi></span>
+      <mark dir="auto">{singleLine(preview.hit)}</mark>
+      <span className="preview-after" dir="auto">{singleLine(preview.after)}</span>
+    </small>
+  );
+}
 
 function FileMenu({ menu, actions, onClose }: {
   menu: Menu; actions: FileActions; onClose: (restoreFocus: boolean) => void;
@@ -209,7 +223,8 @@ export const ResultsList = React.memo(function ResultsList({
                         <FileIcon file={r} />
                         <span className="filename-text">
                           <b dir="auto">{r.name}</b>
-                          {!compact && <small><bdi>{containingFolder(r.path)}</bdi></small>}
+                          {!compact && (r.previews?.[0] ? <InlinePreview preview={r.previews[0]} /> :
+                            <small><bdi>{containingFolder(r.path)}</bdi></small>)}
                         </span>
                       </span>
                       <span className="column-modified" title={r.modified ? new Date(r.modified).toLocaleString() : ''}>
