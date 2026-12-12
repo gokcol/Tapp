@@ -36,13 +36,21 @@ try {
   assert.ok(await page.evaluate(() => Boolean(window.__TAURI_INTERNALS__)), 'Native IPC');
   await page.evaluate(root => localStorage.setItem('myfind-saved', JSON.stringify([{name:'Sample project', roots:[root], rules:[{field:'kind',op:'equals',value:'file'}]}])), fixture);
   await page.reload();
-  await page.setViewportSize({width:1366, height:768});
+  await page.setViewportSize({width:960, height:640});
+  assert.ok(await page.locator('.workspace-bar').evaluate(el => el.scrollWidth <= el.clientWidth));
   const query = page.getByRole('textbox', {name:'Search query', exact:true});
   const results = page.getByRole('group', {name:'Search results', exact:true});
   const report = results.getByRole('button', {name:/Annual report\.pdf/});
   const status = page.getByRole('status');
+  assert.equal(await page.locator('#sidebar').count(), 0);
+  await page.getByRole('button', {name:'Saved searches', exact:true}).click();
   await page.getByRole('button', {name:'Sample project', exact:true}).click();
+  await page.locator('.scope').click();
+  await page.getByRole('menuitem', {name:'Add another folder…'}).waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('menu', {name:'Search location'}).waitFor({state:'hidden'});
   assert.equal(await query.inputValue(), '');
+  await page.setViewportSize({width:1366, height:768});
   await page.getByRole('combobox', {name:'Search mode'}).selectOption('thorough');
   await page.getByRole('button', {name:'Search', exact:true}).click();
   await status.filter({hasText:'Finished · 6 matches'}).waitFor();
@@ -110,6 +118,9 @@ try {
     await page.locator(`html[data-toolbar="${toolbar}"][data-density="${density}"]`).waitFor({state:'attached'});
   }
   await openAppearance();
+  const sidebar = appearance.getByRole('checkbox', {name:'Show folder sidebar'});
+  await sidebar.check();
+  await page.locator('#sidebar').waitFor();
   await appearanceButton('Minimal').click();
   await selectedPreset('Minimal');
   await closeAppearance('Apply', 'icons', 'compact');
@@ -122,6 +133,7 @@ try {
     await closeAppearance(action, toolbar, density);
   }
 
+  assert.equal(await page.locator('#sidebar').count(), 0);
   // The phrase exists only inside this file. Run after the metadata and
   // screenshot checks so their fixture sizes and search state stay unchanged.
   const phrase = 'amber lantern';
@@ -156,7 +168,7 @@ try {
   await page.getByRole('button', {name: 'Clear entire index'}).click();
   await page.getByRole('button', {name: 'Confirm deletion for all folders'}).click();
   await page.getByText('Index cleared for all folders.', {exact:true}).waitFor();
-  await writeFile(join(output, 'native-smoke.json'), JSON.stringify({packagedActivation:true,metadataSearch:true,naturalLanguageRules:true,unicodeFileNames:true,csvFormulaEscaping:true,favorites:true,recentFolders:true,resultFilter:true,compactRows:true,openFolder:true,indexStatus,appearanceRoundTrip:true,contentSearch:true,highlightedExcerpt:true,localIndexReuseAndClear:true},null,2));
+  await writeFile(join(output, 'native-smoke.json'), JSON.stringify({packagedActivation:true,metadataSearch:true,naturalLanguageRules:true,unicodeFileNames:true,csvFormulaEscaping:true,favorites:true,recentFolders:true,resultFilter:true,compactRows:true,openFolder:true,indexStatus,workspaceAndSidebar:true,appearanceRoundTrip:true,contentSearch:true,highlightedExcerpt:true,localIndexReuseAndClear:true},null,2));
 } catch (error) {
   if (page) {
     await page.screenshot({path:join(output, 'failure.png')}).catch(()=>{});

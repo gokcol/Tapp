@@ -3,14 +3,14 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
-import { Bookmark, Download, List, PanelRight, Plus, Search, ShieldCheck, X } from 'lucide-react';
-import appIcon from '../../src-tauri/icons/128x128.png';
+import { Download, List, PanelRight, Plus, Search, ShieldCheck, X } from 'lucide-react';
+import { Brand, SavedItems, WorkspaceBar } from './WorkspaceBar';
 import { DocumentSettings } from './DocumentSettings';
 import { SearchBar } from './SearchBar';
 import { RuleEditor } from './RuleEditor';
 import { ResultsList } from './ResultsList';
 import { FileDetails } from './FileDetails';
-import { FolderLocations, SidebarGroup } from './FolderLocations';
+import { FolderLocations, type FolderControls } from './FolderLocations';
 import { FileActions, FileRow as Row } from './ResultActions';
 import { EmptyResults, SaveSearchDialog, SearchPhase } from './SearchTools';
 import { useSearchDraft } from './useSearchDraft';
@@ -38,10 +38,11 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   const { rows, visible: filteredRows, filter, sort, ascending } = view;
   const [appearance, setAppearance] = useState(readAppearance);
   const [showDetails, setShowDetails] = useState(true);
-  const [sidebar, setSidebar] = useState(() => localStorage.getItem('myfind-sidebar') !== 'false');
-  const [dialog, setDialog] = useState<'search' | 'documents' | FilterDialogState | { type: 'appearance'; value: Appearance } | null>(null);
-  const preview = dialog && dialog !== 'search' && dialog !== 'documents' && dialog.type === 'appearance' ? dialog.value : null;
-  const display = preview ?? appearance;
+  const [showSidebar, setShowSidebar] = useState(() => localStorage.getItem('myfind-sidebar') === 'true');
+  const [dialog, setDialog] = useState<'search' | 'documents' | FilterDialogState | { type: 'appearance'; value: Appearance; sidebar: boolean } | null>(null);
+  const preview = dialog && dialog !== 'search' && dialog !== 'documents' && dialog.type === 'appearance' ? dialog : null;
+  const display = preview?.value ?? appearance;
+  const sidebar = preview?.sidebar ?? showSidebar;
   const compact = display.density === 'compact';
   React.useLayoutEffect(() => displayAppearance(display), [display]);
   useEffect(() => onTheme?.(display.theme), [onTheme, display.theme]);
@@ -160,7 +161,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
       if (dialog || event.defaultPrevented || event.isComposing) return;
       if ((event.metaKey || event.ctrlKey) && event.key === ',') {
         event.preventDefault();
-        setDialog({ type: 'appearance', value: appearance });
+        setDialog({ type: 'appearance', value: appearance, sidebar: showSidebar });
       } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
         event.preventDefault();
         inputRef.current?.focus();
@@ -172,7 +173,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, [busy, dialog, appearance]);
+  }, [busy, dialog, appearance, showSidebar]);
 
   function clearResults(relevance = false) {
     discardPending();
@@ -331,61 +332,48 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   };
   const shortcut = /Mac/.test(navigator.platform) ? '⌘ F' : 'Ctrl F';
 
+  const controls: FolderControls = {
+    roots, favorites, recent, onChoose: chooseLocation, onAdd: addLocation, onAddFavorite: addFavorite,
+    onSelect: selectFolders, onFavorite: toggleFavorite,
+    onClearRecent: () => { setRecent([]); persist('myfind-recent', []); },
+    onHome: () => { invoke<string>('home').then(h => selectFolders([h])).catch(e => setStatus(String(e))); },
+  };
+  const library = {
+    saved: draft.saved, filters: draft.filters, onApply: chooseFilter, onRemove: draft.remove,
+    onRestore: (index: number) => {
+      const search = draft.saved[index];
+      selectFolders(search.roots);
+      draft.restore(search);
+    },
+    onDelete: (filter: CustomFilter) => setDialog({ type: 'delete', filter }),
+  };
+
   return (
     <div className={'app' + (compact ? ' compact' : '')}>
-      <aside id="sidebar" hidden={!sidebar}>
-        <div className="brand">
-          <img src={appIcon} alt="Searching calico cat" />
-          <div>
-            <div className="brand-name">Tapp Find</div>
-            <div className="brand-subtitle">File &amp; Content Search</div>
-          </div>
-        </div>
+      {sidebar && <aside id="sidebar">
+        <Brand />
         <button className="new-search" onClick={newSearch} disabled={busy} title="Start over in the same folders">
           <Plus />New search
         </button>
-        <FolderLocations roots={roots} favorites={favorites} recent={recent}
-          onChoose={chooseLocation} onAdd={addLocation} onAddFavorite={addFavorite}
-          onSelect={selectFolders} onFavorite={toggleFavorite}
-          onClearRecent={() => { setRecent([]); persist('myfind-recent', []); }}
-          onHome={() => { invoke<string>('home').then(h => selectFolders([h])).catch(e => setStatus(String(e))); }}>
-          <CustomFilters filters={draft.filters} onApply={chooseFilter}
-            onRemove={filter => setDialog({ type: 'delete', filter })} />
-          {!!draft.saved.length && <SidebarGroup name="Saved searches">
-            {draft.saved.map((search, index) => (
-              <div className="location shortcut" key={index}>
-                <button title={search.roots.join('\n')} onClick={() => {
-                  selectFolders(search.roots);
-                  draft.restore(search);
-                }}>
-                  <Bookmark /><span>{search.name}</span>
-                </button>
-                <button className="icon-only hover-action" aria-label={'Remove saved search ' + search.name}
-                  title="Remove saved search" onClick={() => draft.remove(index)}><X /></button>
-              </div>
-            ))}
-          </SidebarGroup>}
-        </FolderLocations>
-
+        <FolderLocations {...controls}><SavedItems library={library} /></FolderLocations>
         <div className="local" title="Your files stay on your device"><ShieldCheck />Local search only</div>
-      </aside>
+      </aside>}
 
       <main>
         <SearchBar
           onDocuments={() => setDialog('documents')} indexed={indexed} ocr={!!ocrLanguage}
-          onAppearance={() => setDialog({ type: 'appearance', value: appearance })}
+          workspace={<WorkspaceBar sidebar={sidebar} controls={controls} library={library} busy={busy} onNew={newSearch}
+            onSave={() => { if (checkCriteria()) setDialog('search'); }}
+            onAppearance={() => setDialog({ type: 'appearance', value: appearance, sidebar: showSidebar })} />}
           text={draft.text} setText={draft.setText} inputRef={inputRef} onFocusResults={focusResults}
           scope={draft.scope} setScope={draft.setScope} contentSearch={draft.contentSearch}
           mode={draft.mode} setMode={draft.setMode} language={draft.language} setLanguage={draft.setLanguage}
           ready={ready} busy={busy} onStart={startSearch} onStop={stopSearch}
-          onChooseLocation={chooseLocation} roots={roots}
-          favorites={favorites} recent={recent} onSelect={selectFolders} folderSizes={draft.editor.folderSizes}
+          folderSizes={draft.editor.folderSizes}
           languages={draft.languages} onImportPack={draft.importPack}
           advanced={advanced} ruleCount={query.rules.length} onToggleRules={() => setAdvanced(!advanced)}
           hasCriteria={draft.hasCriteria} onClear={clearCriteria} onPreset={addPreset}
-          onSave={() => { if (checkCriteria()) setDialog('search'); }}
           filters={draft.filters} onApplyFilter={chooseFilter} onSaveFilter={saveFilter}
-          sidebar={sidebar} onToggleSidebar={() => { setSidebar(!sidebar); persist('myfind-sidebar', !sidebar); }}
         >
           <RuleEditor {...draft.editor} onSaveFilter={saveFilter} />
           {!advanced && !!draft.modifiers.length &&
@@ -464,8 +452,13 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
         initialName={draft.text.trim().slice(0, 100) || 'Search ' + (draft.saved.length + 1)}
         scope={roots.join(' · ')} onClose={() => setDialog(null)}
         onSave={name => { draft.save(name); setDialog(null); inputRef.current?.focus(); }} />}
-      {preview && <AppearanceDialog value={preview} onChange={value => setDialog({ type: 'appearance', value })}
-        onApply={() => saveAppearance(preview)} onClose={() => setDialog(null)} />}
+      {preview && <AppearanceDialog value={preview.value} sidebar={preview.sidebar}
+        onChange={(value, sidebar = preview.sidebar) => setDialog({ ...preview, value, sidebar })}
+        onApply={() => {
+          setShowSidebar(preview.sidebar);
+          persist('myfind-sidebar', preview.sidebar);
+          saveAppearance(preview.value);
+        }} onClose={() => setDialog(null)} />}
       {dialog && dialog !== 'search' && dialog !== 'documents' && dialog.type !== 'appearance' && <FilterDialog state={dialog}
         current={draft.currentFilter} filters={draft.filters} onClose={() => setDialog(null)}
         onSave={name => { draft.saveFilter(name); setDialog(null); }}

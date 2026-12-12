@@ -2,12 +2,11 @@ import React from 'react';
 import { Folder, FolderPlus, Star, X, Clock3, Home, ChevronDown, Plus, FolderOpen, Folders } from 'lucide-react';
 import { FOLDER_LIMIT, folderName, pathKey } from '../locations.mjs';
 
-type Props = {
+export type FolderControls = {
   roots: string[]; favorites: string[]; recent: string[];
   onChoose: () => void; onAdd: () => void; onAddFavorite: () => void;
   onSelect: (paths: string[]) => void; onFavorite: (path: string) => void;
   onClearRecent: () => void; onHome: () => void;
-  children: React.ReactNode;
 };
 
 export function SidebarGroup({ name, action, children }: {
@@ -23,7 +22,7 @@ export function SidebarGroup({ name, action, children }: {
   </section>;
 }
 
-export function FolderLocations({ roots, favorites, recent, onChoose, onAdd, onAddFavorite, onSelect, onFavorite, onClearRecent, onHome, children }: Props) {
+export function FolderLocations({ roots, favorites, recent, onChoose, onAdd, onAddFavorite, onSelect, onFavorite, onClearRecent, onHome, children }: React.PropsWithChildren<FolderControls>) {
   const favorite = (path: string) => favorites.some(p => pathKey(p) === pathKey(path));
   const atLimit = favorites.length >= FOLDER_LIMIT;
   function shortcuts(paths: string[], starred: boolean) {

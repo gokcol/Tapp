@@ -33,9 +33,10 @@ function Preview({ toolbar, density }: Appearance) {
   </div>;
 }
 
-export function AppearanceDialog({ value, onChange, onApply, onClose }: {
+export function AppearanceDialog({ value, sidebar, onChange, onApply, onClose }: {
   value: Appearance;
-  onChange: (next: Appearance) => void;
+  sidebar: boolean;
+  onChange: (next: Appearance, sidebar?: boolean) => void;
   onApply: () => void;
   onClose: () => void;
 }) {
@@ -80,6 +81,10 @@ export function AppearanceDialog({ value, onChange, onApply, onClose }: {
         {segments('buttons', 'Button style')}
         {select('corners', 'Button shape')}
         {select('toolbar', 'Toolbar')}
+        <label className="sidebar-choice">
+          <span>Show folder sidebar</span>
+          <input type="checkbox" checked={sidebar} onChange={e => onChange(value, e.currentTarget.checked)} />
+        </label>
         {select('text', 'Text size')}
         {select('density', 'Result spacing')}
         {select('dividers', 'Row dividers')}
@@ -90,7 +95,7 @@ export function AppearanceDialog({ value, onChange, onApply, onClose }: {
       </div>
     </div>
     <div className="dialog-actions">
-      <button onClick={() => onChange(defaults)}><RotateCcw />Restore defaults</button>
+      <button onClick={() => onChange(defaults, false)}><RotateCcw />Restore defaults</button>
       <span className="spacer" />
       <button className="secondary" onClick={onClose}>Cancel</button>
       <button className="primary" onClick={onApply}>Apply</button>

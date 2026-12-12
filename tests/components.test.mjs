@@ -64,6 +64,23 @@ beforeEach(async () => {
 });
 afterEach(unmount);
 
+async function libraryAction(name) {
+  await click(container.querySelector('.saved-toggle'));
+  await click(button(name, container.querySelector('.saved-menu')));
+}
+
+async function chooseFolders() {
+  await click(container.querySelector('.scope'));
+  await click(button('Choose folders…'));
+}
+
+async function enableSidebar() {
+  await click(button('Appearance settings'));
+  await click(container.querySelector('.sidebar-choice input'));
+  await click(button('Apply', container.querySelector('dialog')));
+}
+
+
 test('the location picker refreshes drives, supports keyboard navigation and retains active rules', async () => {
   const trigger = container.querySelector('.scope');
   const pick = name => [...container.querySelectorAll('[role="menuitem"]')].find(item => item.querySelector('span')?.textContent === name);
@@ -80,7 +97,7 @@ test('the location picker refreshes drives, supports keyboard navigation and ret
   await press(trigger, 'ArrowDown');
   assert.equal(document.activeElement.textContent, 'Choose folders…');
   await press(document.activeElement, 'ArrowDown');
-  assert.equal(document.activeElement, pick('Startup disk'));
+  assert.equal(document.activeElement.textContent, 'Add another folder…');
   await press(document.activeElement, 'Escape');
   assert.equal(document.activeElement, trigger);
   for (const [name, paths] of [
@@ -112,7 +129,7 @@ test('location menu offers the system folder picker even if volume discovery fai
 
 test('search folders can be replaced, extended, removed and restored after restart', async () => {
   chosenFolders = ['/projects/one'];
-  await click(button('Choose folder…'));
+  await chooseFolders();
   chosenFolders = ['/projects/two', '/projects/one'];
   await click(button('Add another folder…'));
   await click(button('Search'));
@@ -126,6 +143,7 @@ test('search folders can be replaced, extended, removed and restored after resta
 });
 
 test('favorites stop at ten, deduplicate Windows paths, persist and choose a search root', async () => {
+  await enableSidebar();
   for (let i = 0; i < 10; i++) {
     chosenFolders = `C:\\Projects\\Folder${i}`;
     await click(button('Add favorite…'));
@@ -144,6 +162,7 @@ test('favorites stop at ten, deduplicate Windows paths, persist and choose a sea
 });
 
 test('recent folders are unique, newest first, limited to ten and clearable', async () => {
+  await enableSidebar();
   for (let i = 0; i < 12; i++) {
     chosenFolders = [`/recent/${i}`]; await click(button('Choose folder…'));
   }
@@ -157,6 +176,7 @@ test('recent folders are unique, newest first, limited to ten and clearable', as
 });
 
 test('folder shortcuts can expand the search scope or replace it with every favorite', async () => {
+  await enableSidebar();
   for (const path of ['/projects/one', '/projects/two']) {
     chosenFolders = path;
     await click(button('Add favorite…'));
@@ -171,6 +191,7 @@ test('folder shortcuts can expand the search scope or replace it with every favo
 });
 
 test('cancelled and failed folder dialogs preserve the current search location', async () => {
+  await enableSidebar();
   chosenFolders = null; await click(button('Choose folder…'));
   dialogError = 'Folder picker unavailable'; await click(button('Choose folder…'));
   assert.match(container.querySelector('footer').textContent, /Folder picker unavailable/);
@@ -550,7 +571,7 @@ test('blank content queries and empty manual expressions cannot start or be save
     await click(button('Search'));
     assert.match(container.querySelector('footer').textContent, /enter text/i);
     assert.equal(document.activeElement, queryInput());
-    await click(button('Save search'));
+    await libraryAction('Save search');
     assert.equal(container.querySelector('dialog[open]'), null);
   }
   await click(button('Rules (0)'));
@@ -881,7 +902,7 @@ test('a saved rolling period remains a single rule, clamps to month end and adva
   assert.deepEqual(filter.rules, [{ field: 'accessed', op: 'within', value: '3 months' }]);
   await unmount();
   await mount();
-  await click(button('Last quarter'));
+  await libraryAction('Last quarter');
   assert.match(container.querySelector('.chips').textContent, /Accessed in the last 3 months/);
   await click(button('Search'));
   const february = new Date(2024, 1, 29, 15, 27, 12, 345).getTime();
@@ -906,7 +927,7 @@ test('a custom content filter restores its scope and can also narrow an existing
   await unmount();
   await mount();
   await change(searchMode(), 'fast');
-  await click(button('Project notes'));
+  await libraryAction('Project notes');
   assert.equal(queryScope().value, 'content');
   assert.equal(queryInput().value, '');
   await click(button('Search'));
@@ -917,7 +938,7 @@ test('a custom content filter restores its scope and can also narrow an existing
   assert.equal(queryScope().value, 'name');
   assert.equal(searchMode().value, 'fast');
   await change(queryInput(), 'PDFs');
-  await click(button('Project notes'));
+  await libraryAction('Project notes');
   await click(button('Add to rules'));
   assert.equal(queryScope().value, 'name');
   assert.equal(queryInput().value, 'PDFs');
@@ -935,7 +956,7 @@ test('legacy custom filters keep their rules and use defaults for new settings',
   localStorage.setItem('myfind-custom-filters', JSON.stringify([legacy]));
   await mount();
   await change(queryScope(), 'content');
-  await click(button('Work in progress'));
+  await libraryAction('Work in progress');
   assert.equal(queryScope().value, 'name');
   await click(button('Search'));
   assert.deepEqual(lastSearch().query, {
@@ -965,7 +986,7 @@ test('custom filters restore typed and manual rules in another folder without ch
   await unmount();
   await mount();
   chosenFolders = ['/other'];
-  await click(button('Choose folder…'));
+  await chooseFolders();
   await change(container.querySelector('[aria-label="Search mode"]'), 'thorough');
   await change(container.querySelector('[aria-label="Search language"]'), 'tr');
   assert.deepEqual(customOptions().map(o => o.textContent), ['Review files']);
@@ -976,7 +997,7 @@ test('custom filters restore typed and manual rules in another folder without ch
   await change(container.querySelector('[aria-label="Value"]'), 'docx');
   assert.equal(localStorage.getItem('myfind-custom-filters'), saved);
   await click(button('Clear all'));
-  await click(button('Review files', container.querySelector('aside')));
+  await libraryAction('Review files');
   assert.equal(searches().length, 0);
   await click(button('Search'));
   assert.deepEqual(lastSearch().query, {
@@ -996,7 +1017,7 @@ test('applying a custom filter to an existing query lets the user cancel, add or
   await click(button('Clear all'));
   await change(queryInput(), 'budget');
   const apply = async action => {
-    await click(button('Just PDFs'));
+    await libraryAction('Just PDFs');
     await click(button(action, container.querySelector('dialog[open]')));
     assert.equal(container.querySelector('dialog[open]'), null);
   };
@@ -1036,20 +1057,21 @@ test('custom filter names ignore case and outer whitespace, and replacing or del
   assert.equal(customOptions().length, 1);
   const name = customOptions()[0].textContent;
   assert.equal(name.toLowerCase(), 'reports');
-  await click(button(name, container.querySelector('aside')));
+  await libraryAction(name);
   assert.equal(searches().length, 0);
   await click(button('Search'));
   assert.deepEqual(lastSearch().query.rules, [{ field: 'name', op: 'contains', value: 'updated' }]);
   await results([]);
-  await click(button('Remove filter ' + name));
+  await libraryAction('Remove filter ' + name);
   await click(button('Cancel', container.querySelector('dialog[open]')));
   assert.equal(customOptions().length, 1);
-  await click(button('Remove filter ' + name));
+  await libraryAction('Remove filter ' + name);
   await click(button('Delete filter', container.querySelector('dialog[open]')));
   await unmount();
   await mount();
   assert.equal(customOptions().length, 0);
-  assert.doesNotMatch(container.querySelector('aside').textContent, /reports/i);
+  await click(container.querySelector('.saved-toggle'));
+  assert.doesNotMatch(container.querySelector('.saved-menu').textContent, /reports/i);
   assert.equal(searches().length, 1);
 });
 
@@ -1062,13 +1084,13 @@ for (const kind of ['custom filter', 'saved search']) {
       await click(button('Rules (2)'));
       await saveFilter('Monthly review');
     } else {
-      await click(button('Save search'));
+      await libraryAction('Save search');
       await change(container.querySelector('dialog[open] input'), 'Monthly review');
       await click(button('Save'));
     }
     await unmount();
     await mount();
-    await click(button('Monthly review', container.querySelector('aside')));
+    await libraryAction('Monthly review');
     assert.equal(searches().length, 0);
     t.mock.timers.tick(new Date(2026, 3, 1, 12).getTime() - march);
     await click(button('Search'));
@@ -1081,7 +1103,7 @@ for (const kind of ['custom filter', 'saved search']) {
 
 test('a search saved before the first run restores its scope, rules, language and options after restart', async () => {
   chosenFolders = ['/work', '/archive'];
-  await click(button('Choose folder…'));
+  await chooseFolders();
   await change(container.querySelector('[aria-label="Search language"]'), 'de');
   await change(container.querySelector('[aria-label="Search mode"]'), 'thorough');
   await change(queryInput(), 'PDF-Dateien über 4 MB');
@@ -1093,7 +1115,7 @@ test('a search saved before the first run restores its scope, rules, language an
   }
   await change(searchOption('Depth'), '7');
   await change(searchOption('Result limit'), '1000');
-  await click(button('Save search'));
+  await libraryAction('Save search');
   const name = container.querySelector('dialog[open] input');
   await change(name, '  ');
   assert.equal(button('Save').disabled, true);
@@ -1103,8 +1125,9 @@ test('a search saved before the first run restores its scope, rules, language an
   assert.equal(searches().length, 0);
   await unmount();
   await mount();
-  await click(button('Use home folder'));
-  await click(button('Big documents'));
+  chosenFolders = ['/sample'];
+  await chooseFolders();
+  await libraryAction('Big documents');
   assert.equal(container.querySelector('[aria-label="Search language"]').value, 'de');
   await click(button('Search'));
   assert.deepEqual(lastSearch().query, {
@@ -1124,12 +1147,12 @@ test('a saved Name + Content search restores literal text, extra filters and the
   const phrase = 'modified last month';
   await change(queryInput(), phrase);
   await change(container.querySelector('[aria-label="Add quick filter"]'), 'pdf');
-  await click(button('Save search'));
+  await libraryAction('Save search');
   await change(container.querySelector('dialog[open] input'), 'Review notes');
   await click(button('Save'));
   await unmount();
   await mount();
-  await click(button('Review notes'));
+  await libraryAction('Review notes');
   assert.equal(queryScope().value, 'name_or_content');
   assert.equal(queryInput().value, phrase);
   assert.equal(searchMode().disabled, false);
@@ -1150,7 +1173,7 @@ test('legacy saved searches restore stored rules without interpreting the displa
   localStorage.setItem('myfind-saved', JSON.stringify([legacy]));
   await mount();
   await change(queryScope(), 'name_or_content');
-  await click(button('Images'));
+  await libraryAction('Images');
   assert.equal(queryScope().value, 'name');
   await click(button('Search'));
   assert.deepEqual(lastSearch().query, {
@@ -1444,7 +1467,7 @@ test('Content quick filters replace incompatible formats while keeping the liter
 });
 
 test('indexing is opt-in by folder and OCR is only sent on content queries', async () => {
-  assert.equal(container.querySelector('.document-options'), null);
+  assert.equal(container.querySelector('.document-options').dataset.active, 'false');
   await change(queryScope(), 'content');
   await change(queryInput(), 'balance');
   await click(container.querySelector('.preset.sheets'));
@@ -1511,4 +1534,76 @@ test('automatic indexing is opt-in, can be paused and removed by folder', async 
   await click(button('Remove from index /sample'));
   assert.deepEqual(actions().at(-1).forget, ['/sample']);
   assert.deepEqual(JSON.parse(localStorage.getItem('tapp-index-folders')), []);
+});
+
+test('the full workspace is the default and sidebar changes preview, cancel, persist and reset independently', async () => {
+  assert.equal(container.querySelector('aside'), null);
+  await change(queryInput(), 'notes');
+  await click(button('Search'));
+  await results([makeRow(1)]);
+  await click(container.querySelector('.row'));
+  await click(button('Appearance settings'));
+  await click(container.querySelector('.sidebar-choice input'));
+  assert.ok(container.querySelector('#sidebar'));
+  await click(button('Minimal'));
+  assert.equal(container.querySelector('.sidebar-choice input').checked, true);
+  await click(button('Cancel'));
+  assert.equal(container.querySelector('aside'), null);
+  assert.equal(localStorage.getItem('myfind-sidebar'), null);
+  await enableSidebar();
+  assert.equal(queryInput().value, 'notes');
+  assert.ok(container.querySelector('.row.selected'));
+  assert.equal(localStorage.getItem('myfind-sidebar'), 'true');
+  await unmount();
+  await mount();
+  assert.ok(container.querySelector('aside'));
+  await click(button('Appearance settings'));
+  await click(button('Restore defaults'));
+  assert.equal(container.querySelector('aside'), null);
+  await click(button('Apply'));
+  assert.equal(localStorage.getItem('myfind-sidebar'), 'false');
+});
+
+test('toolbar manages favorites, recent folders and removable chips without changing rules', async () => {
+  locations = { home:'/sample', documents:'/sample/Documents', downloads:null, desktop:null,
+    available:['/sample','/sample/Documents','/other/Documents'], volumes:[] };
+  await change(queryInput(), 'report');
+  await click(button('Favorite /sample'));
+  const openLocations = () => click(container.querySelector('.scope'));
+  await openLocations();
+  await click(button('Also search /sample/Documents'));
+  assert.equal(container.querySelectorAll('.folder-chip').length, 2);
+  await click(button('Favorite /sample/Documents'));
+  chosenFolders = ['/other/Documents','/sample'];
+  await click(button('Add another folder…'));
+  assert.deepEqual([...container.querySelectorAll('.folder-chip span')].map(e => e.textContent),
+    ['sample','/sample/Documents','/other/Documents']);
+  await click(button('Remove search folder /sample'));
+  await openLocations();
+  await click(button('Use all favorites'));
+  await openLocations();
+  await click(button('Remove favorite /sample'));
+  await openLocations();
+  await click(button('Clear'));
+  assert.deepEqual(JSON.parse(localStorage.getItem('myfind-favorites')), ['/sample/Documents']);
+  assert.deepEqual(JSON.parse(localStorage.getItem('myfind-recent')), []);
+  assert.equal(searches().length, 0);
+  await click(button('Search'));
+  assert.deepEqual(lastSearch().query.roots, ['/sample','/sample/Documents']);
+  assert.equal(lastSearch().query.rules[0].value, 'report');
+});
+
+test('saved searches menu supports keyboard dismissal and removal with the sidebar hidden', async () => {
+  await unmount();
+  localStorage.setItem('myfind-saved', JSON.stringify([{name:'Old photos', roots:['/images'], rules:[]}]));
+  await mount();
+  const toggle = container.querySelector('.saved-toggle');
+  await press(toggle, 'ArrowDown');
+  assert.equal(document.activeElement.textContent, 'Save search');
+  await press(document.activeElement, 'Escape');
+  assert.ok(document.activeElement === toggle);
+  assert.equal(container.querySelector('.saved-menu'), null);
+  await libraryAction('Remove saved search Old photos');
+  assert.deepEqual(JSON.parse(localStorage.getItem('myfind-saved')), []);
+  assert.equal(searches().length, 0);
 });

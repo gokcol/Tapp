@@ -1,10 +1,9 @@
 import React from 'react';
 import {
-  BookmarkPlus, Database, ChevronDown, CornerDownLeft, Eraser, FilePlus2, Languages, Layers,
-  PanelLeft, Plus, Search, Settings, SlidersHorizontal, Square, X,
+  ListFilterPlus, Database, ChevronDown, CornerDownLeft, Eraser, FilePlus2, Languages, Layers,
+  Plus, Search, SlidersHorizontal, Square, X,
 } from 'lucide-react';
 import { presets } from './SearchTools';
-import { LocationPicker } from './LocationPicker';
 import { contentFormats, type CustomFilter, type SearchScope, searchScopes } from '../filterRules';
 
 type Props = {
@@ -22,11 +21,7 @@ type Props = {
   onStart: () => void;
   onFocusResults: React.KeyboardEventHandler<HTMLInputElement>;
   onStop: () => void;
-  onChooseLocation: () => void;
-  roots: string[];
-  favorites: string[];
-  recent: string[];
-  onSelect: (paths: string[]) => void;
+  workspace: React.ReactNode;
   folderSizes: boolean;
   inputRef: React.RefObject<HTMLInputElement | null>;
   languages: Record<string, { name: string }>;
@@ -40,13 +35,9 @@ type Props = {
   onSaveFilter: () => void;
   onClear: () => void;
   hasCriteria: boolean;
-  onSave: () => void;
-  onAppearance: () => void;
   onDocuments: () => void;
   indexed: boolean;
   ocr: boolean;
-  sidebar: boolean;
-  onToggleSidebar: () => void;
   children: React.ReactNode;
 };
 
@@ -73,9 +64,9 @@ const scopeHelp: Record<SearchScope, string> = {
 
 export function SearchBar({
   text, setText, scope, setScope, contentSearch, mode, setMode, language, setLanguage, ready, busy, onStart, onStop, onFocusResults,
-  onChooseLocation, roots, inputRef, languages, onImportPack, advanced, ruleCount,
-  onToggleRules, children, onPreset, onClear, hasCriteria, onSave, onAppearance, onDocuments, indexed, ocr, sidebar, onToggleSidebar,
-  filters, onApplyFilter, onSaveFilter, favorites, recent, onSelect, folderSizes,
+  workspace, inputRef, languages, onImportPack, advanced, ruleCount,
+  onToggleRules, children, onPreset, onClear, hasCriteria, onDocuments, indexed, ocr,
+  filters, onApplyFilter, onSaveFilter, folderSizes,
 }: Props) {
   const currentMode = modes.find(([key]) => key === mode)!;
   const scopeDescription = React.useId();
@@ -85,29 +76,11 @@ export function SearchBar({
   const modeTitle = 'Search mode · ' + currentMode[1] + ' · ' + modeHelp;
   const languageTitle = 'Search language · ' + languages[language].name;
   const rulesTitle = 'Rules (' + ruleCount + ')';
-  const mac = /Mac/.test(navigator.platform);
   const placeholder = scope === 'meaning' ? 'Describe a topic or idea…' : scope !== 'name' ? 'Enter a phrase…' : ruleCount ? 'Add a filename or search phrase…' :
     examples[language] ? 'Filename or “' + examples[language] + '”' : 'Filename or search phrase…';
 
   return <header className="search-header">
-    <div className="workspace-bar">
-      <button className="icon-only" title={sidebar ? 'Hide sidebar' : 'Show sidebar'} aria-label="Toggle sidebar"
-        aria-expanded={sidebar} aria-controls="sidebar" onClick={onToggleSidebar}><PanelLeft /></button>
-      <span className="scope-label">Search in</span>
-      <LocationPicker roots={roots} onChoose={onChooseLocation} onSelect={onSelect} recent={recent} favorites={favorites} />
-      {(contentSearch || indexed) && <button className="document-options" data-active={indexed || ocr}
-        onClick={onDocuments} aria-haspopup="dialog" disabled={busy} aria-label="Index and OCR settings"
-        title={'Local index ' + (indexed ? 'on' : 'off') + ' · OCR ' + (ocr ? 'on' : 'off')}>
-        <Database /><span className="toolbar-label">{indexed && ocr ? 'Index + OCR' : indexed ? 'Index on' : ocr ? 'OCR on' : 'Index & OCR'}</span>
-      </button>}
-      <button className="save-search" onClick={onSave} disabled={!roots.length} title="Save search" aria-label="Save search">
-        <BookmarkPlus /><span className="toolbar-label">Save search</span>
-      </button>
-      <button className="icon-only appearance-settings" onClick={onAppearance} aria-label="Appearance settings"
-        aria-haspopup="dialog" aria-keyshortcuts={mac ? 'Meta+,' : 'Control+,'}
-        title={mac ? 'Appearance settings (Cmd+,)' : 'Appearance settings (Ctrl+,)'}><Settings /></button>
-    </div>
-
+    {workspace}
     <div className="searchbox">
       <label className="choice query-scope" title={scopeHelp[scope]}>
         <Search /><span>{searchScopes[scope]}</span><ChevronDown />
@@ -156,6 +129,10 @@ export function SearchBar({
           <span className="toolbar-label">Rules (</span><span className="toolbar-count">{ruleCount}</span><span className="toolbar-label">)</span>
         </span>
       </button>
+      {!advanced && ruleCount > 0 && <button className="quick-save" aria-label="Save as filter"
+        title="Reuse these rules in any folder" onClick={onSaveFilter}>
+        <ListFilterPlus /><span className="toolbar-label">Save as filter</span>
+      </button>}
       {hasCriteria && <button className="clear-all" onClick={onClear} aria-label="Clear all" title="Clear all search criteria">
         <Eraser /><span className="toolbar-label">Clear all</span>
       </button>}
@@ -166,6 +143,11 @@ export function SearchBar({
             {modes.map(([key, title, detail]) => <option key={key} value={key} disabled={contentSearch && key === 'fast'}>{title} · {detail}</option>)}
           </select>
         </label>
+        <button className="document-options" data-active={indexed || ocr}
+          onClick={onDocuments} aria-haspopup="dialog" disabled={busy} aria-label="Index and OCR settings"
+          title={'Local index ' + (indexed ? 'on' : 'off') + ' · OCR ' + (ocr ? 'on' : 'off')}>
+          <Database /><span className="toolbar-label">{indexed && ocr ? 'Index + OCR' : indexed ? 'Index on' : ocr ? 'OCR on' : 'Index & OCR'}</span>
+        </button>
         <label className="choice language" title={languageTitle}>
           <Languages /><span className="toolbar-label">{languages[language].name}</span><ChevronDown />
           <select aria-label="Search language" value={language} onChange={e => setLanguage(e.target.value)}>

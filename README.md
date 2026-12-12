@@ -1,8 +1,8 @@
-# Tapp Find 1.5.0
+# Tapp Find 1.6.0
 
 **File & Content Search**
 
-[Version 1.5.0](docs/release-1.5.0.md) adds automatic updates for folders you choose, offline search by meaning and direct Windows Search integration. You can still search by name, metadata or document text without installing a model. Formerly MyFind and Calico Sleuth.
+[Version 1.6.0](docs/release-1.6.0.md) opens in a smaller, full-width workspace with folder controls and saved searches in the toolbar. Turn on **Appearance → Show folder sidebar** to keep the folder list visible. You can still search by name, metadata or document text without installing a model. Formerly MyFind and Calico Sleuth.
 
 A local desktop file finder for macOS, Windows, and Linux. Built with Rust, Tauri 2, React, and TypeScript.
 
@@ -28,7 +28,7 @@ Categories group files by extension. You can also match a full path, kind, size 
 
 Editing a rule inferred from the search text moves the criteria into explicit filters and clears the text field. Those filters stay in place when you type again. **Clear all** removes the criteria. **New search** also clears the results and keeps the selected folders.
 
-**Save search** stores the folders, query, rules, language, mode and search options locally, even before the first run. Select a saved search to review or refine it, then press **Enter**. Searches saved in 1.0 still open with their original rules.
+**Saved searches → Save search** stores the folders, query, rules, language, mode and search options locally, even before the first run. Select a saved search to review or refine it, then press **Enter**. Searches saved in 1.0 still open with their original rules.
 
 ### Search document text
 
@@ -53,7 +53,7 @@ Editing a rule inferred from the search text moves the criteria into explicit fi
 
 #### Search by meaning
 
-Download [Tapp-Find-Multilingual-v1.tappmodel](https://github.com/gokcol/Tapp/releases/download/v1.5.0/Tapp-Find-Multilingual-v1.tappmodel) once (140 MiB). Choose **Meaning → Index & OCR → Import model…** and select the file. The app checks its SHA-256 digest and stores a local copy. No network service is used during search.
+Download [Tapp-Find-Multilingual-v1.tappmodel](https://github.com/gokcol/Tapp/releases/download/v1.6.0/Tapp-Find-Multilingual-v1.tappmodel) once (140 MiB). Choose **Meaning → Index & OCR → Import model…** and select the file. The app checks its SHA-256 digest and stores a local copy. No network service is used during search.
 
 Enter a short description such as `travel expenses` or `seyahat masrafları`. You can also combine **Rules → Text content → is related to** with metadata filters. Review the excerpt and its location. The percentage measures similarity. Matches are approximate and can vary by language. Results are ranked within the configured result limit. Use **Content** for exact phrases, codes and names. Enabling the local index allows later queries to reuse passage vectors.
 
@@ -61,7 +61,7 @@ The pack adapts [MinishLab's multilingual Model2Vec weights](https://huggingface
 
 #### Index & OCR
 
-In a content or meaning search, click **Index & OCR** beside the folder selector. Indexing, automatic updates and OCR start off.
+Click **Index & OCR** below the query field. OCR and cached text apply to content searches. Indexing, automatic updates and OCR start off.
 
 - **Local index** remembers your selected folders. All current roots must be opted in. Searches populate and update a local SQLite FTS5 index as they read files. Each search still checks the filesystem and verifies read access, size, timestamps and OCR settings before reusing text. The default is to refresh changed files on the next search that reads them. The status bar reports how many reads were reused. If storage is unavailable, the scan continues directly.
 - **Update automatically** scans visible documents in selected folders when you apply the setting and when you launch Tapp Find. It tracks changes while the app is open. Background scans skip hidden items, packages, trash, symlinks and OCR. **Pause** keeps the index and stops watching. Use the refresh button to catch up after a missed notification or a disconnected disk. Remove a folder with the trash button and confirm to delete its indexed entries. A parent folder that is still being indexed can add those documents again.
@@ -75,9 +75,9 @@ Limits per document are 32 MiB of input and 16 MiB of extracted UTF-8 text. DOCX
 
 Build a set of rules, open **Rules → Save as filter**, and give it a name. For example, type `PDFs over 10 MB modified last month` and save it as **Large monthly PDFs**. The preview shows the rules and options that will be saved. Relative dates update each time you search.
 
-Select the filter under **Custom filters** in the sidebar or from **Add filter**. When rules are already present, choose **Add to rules** to combine them or **Replace rules** to start with the saved set. The filter's match mode and search options apply to the whole set. Your folders, language and preferred search mode stay the same. Review the rules and press **Enter** to search.
+Select it from **Add filter** or **Saved searches → Custom filters**. When rules are already present, choose **Add to rules** to combine them or **Replace rules** to start with the saved set. The filter's match mode and search options apply to the whole set. Your folders, language and preferred search mode stay the same. Review the rules and press **Enter** to search.
 
-Edits affect only the current search. To update a filter, save it under the same name and confirm **Replace filter**. Use **×** beside its name in the sidebar to remove it.
+Edits affect only the current search. To update a filter, save it under the same name and confirm **Replace filter**. Use **×** beside its name under **Saved searches → Custom filters** to remove it.
 
 ### Search options
 
@@ -97,7 +97,9 @@ macOS queries Spotlight using `mdfind`. Windows uses folder-scoped WinRT queries
 
 Open the location menu beside the search field. Pick a common folder, the startup disk, all internal disks, connected external drives, or **Entire computer** for all detected internal and external disks. Use **Choose folders…** for a custom selection. Drive detection depends on the operating system. The selected paths are remembered, so reselect a disk group after connecting another drive.
 
-Star up to 10 favorites, search them together, or return to the last 10 folders. Click a sidebar shortcut to switch folders, or use its **+** to include it alongside the current folders. The top-left toggle hides or restores the sidebar.
+Use **+** beside the current location to add another folder. With multiple roots, each folder has its own chip. The star saves a favorite and **×** removes the folder from this search. Use the location menu to manage up to 10 favorites, choose **Use all favorites**, or return to one of the last 10 folders. Click a shortcut to replace the current selection, or use its **+** to add it.
+
+The window opens at 960 × 640 and can be resized. The folder sidebar starts hidden unless you previously enabled it explicitly. Open **Appearance → Show folder sidebar** to preview it, then select **Apply**. The sidebar preference is independent of the three visual presets.
 
 Results appear as the search runs. Select a file for details or double-click to reveal it in the file manager. Right-click or use **…** to open, reveal, copy its path or name, search or favorite its folder, or remove it from the list. Removing a result leaves the file untouched. You can hide details, switch to compact rows and export the filtered list to CSV.
 

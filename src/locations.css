@@ -1,20 +1,19 @@
 .location-picker {
   position: relative;
   min-width: 0;
-  max-width: 60%;
+  max-width: 40%;
   display: flex;
 }
 .location-picker .scope { max-width: 100%; }
 .location-picker .scope[aria-expanded="true"] { background: var(--tint); }
 .location-picker .scope[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
 
-.location-menu {
+.location-menu, .saved-menu {
   position: absolute;
   z-index: 30;
-  left: 0;
   top: calc(100% + 5px);
   width: clamp(350px, 25rem, 390px);
-  max-height: min(560px, calc(100vh - 72px));
+  max-height: min(560px, calc(100vh - 88px));
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 6px;
@@ -31,7 +30,7 @@
   padding: 7px 9px;
   scroll-margin: 6px;
 }
-.location-menu button:focus-visible { background: var(--tint); outline-offset: -2px; }
+.saved-menu button:focus-visible, .location-menu button:focus-visible { background: var(--tint); outline-offset: -2px; }
 .location-menu button[aria-current], .location-browse { color: var(--accent-text); font-weight: 600; }
 .location-menu button[aria-current] { background: var(--tint); }
 .location-menu button span, .location-menu small {
@@ -60,3 +59,39 @@
 }
 .location-heading { font-weight: 600; }
 .location-menu .lucide-star { color: var(--favorite); }
+
+.location-menu { left: 0; }
+.picker-row, .location-heading { display: flex; align-items: center; gap: 3px; }
+.picker-row > button:first-child { flex: 1; min-width: 0; }
+.picker-row .icon-only, .location-heading button { width: auto; color: var(--muted); }
+.picker-row .icon-only svg { width: 14px; height: 14px; }
+.location-heading button { margin-left: auto; padding: 2px 5px; color: var(--accent-text); }
+.favorite-toggle[aria-pressed="true"] { color: var(--favorite); }
+.favorite-toggle[aria-pressed="true"] svg { fill: currentColor; }
+.folder-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: -2px 0 9px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.folder-chip {
+  display: flex;
+  flex: none;
+  align-items: center;
+  border-radius: var(--button-radius, 7px);
+  background: var(--tint);
+  color: var(--accent-text);
+  font-weight: 550;
+  font-size: calc(1rem - 1px);
+}
+.folder-chip span {
+  max-width: 15rem;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.folder-chip .icon-only { padding: 7px; }
+.folder-chip svg { width: 13px; height: 13px; }
+.folder-chip button:focus-visible { outline-offset: -2px; }

@@ -18,7 +18,7 @@
 :root[data-corners="square"] { --button-radius: 3px; }
 :root[data-corners="pill"] { --button-radius: 99px; }
 :root:not([data-corners="rounded"]) :is(
-  .primary, .secondary, .stop, .new-search, .save-search, .choice, .search-tools button,
+  .primary, .secondary, .stop, .new-search, .workspace-new, .saved-toggle, .scope, .save-search, .choice, .search-tools button,
   .file-actions button, .file-actions-primary button, .dialog-actions button, .sample-action
 ) { border-radius: var(--button-radius); }
 :root[data-buttons="soft"] :is(.primary, .file-actions-primary button:first-child, .sample-action) {
@@ -160,7 +160,7 @@ dialog.appearance-dialog[open] {
 @media (max-height: 680px) {
   .appearance-dialog .dialog-title { padding-block: 7px; }
   .appearance-dialog .dialog-actions { padding-block: 8px; }
-  .look-content { row-gap: 10px; padding-bottom: 12px; }
+  .look-content { row-gap: 10px; padding-bottom: 8px; }
   .look-presets button { padding-block: 8px; }
   .look-controls { gap: 6px; }
   .look-field { gap: 3px; }
@@ -171,3 +171,13 @@ dialog.appearance-dialog[open] {
   .sample-tools { margin-bottom: 7px; }
   .sample-columns { padding-block: 5px; }
 }
+
+.appearance-dialog .sidebar-choice {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 48% 52%;
+  min-height: 23px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.sidebar-choice input { grid-column: 2; grid-row: 1; margin: 0; width: 16px; height: 16px; accent-color: var(--accent); }

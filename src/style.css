@@ -168,15 +168,13 @@ main, .results { flex: 1; min-height: 0; }
   align-items: center;
   gap: 7px;
 }
-.workspace-bar { color: var(--muted); margin: 0 -7px 11px; }
+.workspace-bar { color: var(--muted); margin: 0 -5px 12px 0; gap: 4px; white-space: nowrap; }
 .scope-label { font-size: calc(1rem - 1px); margin-left: 4px; white-space: nowrap; }
-.scope, .save-search { padding: 7px; }
+.scope { padding: 7px 9px; background: var(--panel); border: 1px solid var(--line); }
 .scope { color: var(--ink); min-width: 0; max-width: 60%; }
 .scope strong { font-weight: 600; }
 .scope svg:first-child { color: var(--accent-text); }
-.scope span { background: var(--tint); padding: 1px 5px; font-size: calc(1rem - 2px); border-radius: 5px; }
 .scope svg:last-child, .choice svg:last-of-type { width: 13px; color: var(--muted); }
-.save-search { margin-left: auto; flex-shrink: 0; font-size: calc(1rem - 0.5px); }
 .searchbox {
   padding: 6px 6px 6px 15px;
   gap: 12px;
@@ -198,8 +196,8 @@ main, .results { flex: 1; min-height: 0; }
   border: 0;
   background: transparent;
 }
-.searchbox input { font-size: calc(1rem + 3px); height: 38px; }
-.searchbox input::placeholder { font-size: calc(1rem + 2px); }
+.searchbox input { font-size: calc(1rem + 4px); height: 42px; }
+.searchbox input::placeholder { font-size: calc(1rem + 3px); }
 .searchbox .icon-only { padding: 5px; color: var(--muted); }
 .searchbox :is(.stop, .primary) { min-width: 104px; font-size: calc(1rem + 1px); border-radius: 8px; gap: 10px; }
 .searchbox button svg { width: 14px; height: 14px; }
@@ -412,14 +410,6 @@ dialog p { overflow-wrap: anywhere; color: var(--muted); font-size: calc(1rem - 
 }
 
 /* Document scope */
-.workspace-bar .document-options {
-  margin-left: auto;
-  padding: 7px;
-  flex: none;
-  white-space: nowrap;
-  font-size: calc(1rem - 0.5px);
-}
-.document-options + .save-search { margin-left: 0; }
 .document-options[data-active="true"] { background: var(--tint); color: var(--accent-text); }
 .formats .preset { padding-block: 12px; }
 :is(.sheets, .csv) .preset-icon { background: #2799691c; color: #21976a; }
@@ -440,7 +430,6 @@ dialog p { overflow-wrap: anywhere; color: var(--muted); font-size: calc(1rem - 
 .document-settings .clear-index { padding: 5px 0; font-size: .92em; color: var(--accent-text); }
 .document-settings .dialog-actions { margin-top: 0; }
 .details .preview-location { overflow-wrap: anywhere; }
-@media (max-width: 960px) { .document-options .toolbar-label { display: none; } }
 
 .document-settings { width: min(500px, 94vw); padding-bottom: 0; }
 .document-settings .index-folders { margin: 10px 0; }

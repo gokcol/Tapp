@@ -68,3 +68,42 @@
   .search-tools { column-gap: 2px; }
   .search-tools :is(button, .choice) { padding-inline: 5px; }
 }
+
+.workspace-bar .brand {
+  color: var(--ink);
+  flex: none;
+  padding: 0 18px 0 0;
+  margin-right: 10px;
+  border-right: 1px solid var(--line);
+  line-height: 1.25;
+}
+.workspace-bar .brand img { width: 36px; height: 36px; }
+.workspace-bar .brand-name { font-size: calc(1rem + 3px); }
+.workspace-bar .brand-subtitle { font-size: calc(1rem - 2px); }
+.workspace-bar .scope-label { margin-right: 4px; }
+.workspace-bar .add-root { color: var(--accent-text); }
+.saved-picker { position: relative; }
+.workspace-new, .saved-toggle { padding: 7px 8px; font-size: calc(1rem - .5px); flex: none; }
+.saved-toggle svg:last-child { width: 13px; }
+.saved-toggle[aria-expanded="true"] { background: var(--tint); color: var(--accent-text); }
+.saved-menu { right: 0; width: clamp(280px, 22rem, 350px); }
+.saved-menu .save-search { color: var(--accent-text); font-weight: 600; width: 100%; padding: 9px; }
+.saved-menu .sidebar-group { padding-top: 4px; margin-top: 4px; border-top: 1px solid var(--line); }
+.saved-menu p { color: var(--muted); padding: 5px 9px 10px; font-size: calc(1rem - 1px); white-space: normal; }
+.search-header { container-type: inline-size; }
+@container (max-width: 860px) {
+  .workspace-bar .brand { padding-right: 10px; margin-right: 3px; }
+  .workspace-new .toolbar-label, .search-tools .quick-save .toolbar-label { display: none; }
+}
+@container (max-width: 730px) {
+  .search-preferences .toolbar-label, .search-tools .clear-all .toolbar-label { display: none; }
+  .search-tools .clear-all svg { display: block; }
+  .search-preferences { gap: 0; }
+}
+@container (max-width: 610px) {
+  .workspace-bar .scope-label, .saved-toggle .toolbar-label { display: none; }
+  .search-tools .quick-add .toolbar-label { display: none; }
+  .search-tools :is(button, .choice) { padding-inline: 5px; gap: 4px; }
+  .search-header .searchbox { gap: 6px; }
+  .searchbox :is(.primary, .stop) { padding-inline: 10px; min-width: 85px; }
+}
