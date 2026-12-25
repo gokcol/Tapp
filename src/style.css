@@ -442,7 +442,22 @@ dialog p { overflow-wrap: anywhere; color: var(--muted); font-size: calc(1rem - 
 .document-settings p { display: block; margin: 9px 0; line-height: 1.45; max-height: none; }
 .index-folders { padding: 9px 12px; border-radius: 7px; overflow-wrap: anywhere; font-size: .92em;
   color: var(--ink); background: var(--panel); max-height: 82px; overflow: auto; }
-.document-settings .clear-index { padding: 5px 0; font-size: .92em; color: var(--accent-text); }
+.storage-heading, .storage-summary, .index-actions {
+  display: flex; flex-wrap: wrap; gap: 5px; justify-content: space-between; align-items: center;
+  font-variant-numeric: tabular-nums;
+}
+.storage-heading strong { font-size: 1.06rem; }
+.storage-meter { margin: 9px 0 5px; height: 8px; background: var(--line); border-radius: 5px; overflow: hidden; }
+.storage-meter span { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
+.storage-meter[data-warning=true] span { background: var(--favorite); }
+.storage-summary { color: var(--muted); font-size: .92rem; }
+.document-settings .index-storage label { margin: 10px 0; }
+.index-actions { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 9px; }
+.index-actions button { padding: 5px 6px; font-size: .94rem; color: var(--accent-text); }
+.document-settings .clear-index, .document-settings .index-warning { color: var(--ink); }
+.document-settings .clear-index svg { color: var(--stop); }
+.index-storage .index-warning { font-size: inherit; }
+.index-storage p:last-child { margin-bottom: 0; font-size: .92rem; }
 .details .preview-location { overflow-wrap: anywhere; }
 
 .document-settings .index-folders { margin: 10px 0; }
@@ -459,7 +474,10 @@ dialog p { overflow-wrap: anywhere; color: var(--muted); font-size: calc(1rem - 
 .index-progress span { margin-left: auto; color: var(--accent-text); }
 .index-progress small { width: 100%; color: var(--muted); }
 .managed-folders { margin-block: 6px; max-height: 140px; overflow: auto; }
-.managed-path { display: flex; align-items: center; gap: 8px; padding: 6px 0; font-size: .92rem; }
+.managed-path { display: flex; flex-wrap: wrap; gap: 3px 6px; padding: 6px 0; font-size: .92rem; }
+.managed-title { flex-basis: 100%; min-width: 0; display: flex; align-items: center; gap: 8px; }
+.managed-title svg { color: var(--accent-text); }
+.managed-path + .managed-path { border-top: 1px solid var(--line); }
 .managed-path span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .managed-path small { display: block; color: var(--muted); }
 .managed-path button { padding: 5px; }
@@ -468,7 +486,7 @@ dialog p { overflow-wrap: anywhere; color: var(--muted); font-size: calc(1rem - 
 .index-options summary { cursor: pointer; font-weight: 600; color: var(--accent-text); }
 .document-settings :is(.index-options label, .live-setting) { justify-content: space-between; margin-top: 10px; font-weight: 500; }
 .index-options input[type=text] { width: 48%; border: 1px solid var(--line); padding: 6px; background: var(--bg); border-radius: 6px; }
-.document-settings .managed-path > span { min-width: 0; }
+.document-settings .managed-title > span { min-width: 0; }
 .document-settings .managed-path small { overflow: hidden; text-overflow: ellipsis; }
 
 .resource-presets { display: flex; gap: 4px; border: 1px solid var(--line); padding: 3px; border-radius: 10px; background: var(--panel); margin-top: 14px; }
@@ -480,3 +498,7 @@ footer .index-health { flex-shrink: 0; color: var(--accent-text); padding: 3px 6
 .index-health::before { content: ''; background: currentColor; width: 7px; height: 7px; border-radius: 50%; }
 .index-health[data-warning=true] { color: var(--favorite); }
 .search-statistics { padding: 5px var(--gutter); color: var(--muted); font-size: .92rem; font-variant-numeric: tabular-nums; border-top: 1px solid var(--line); }
+
+@media (max-width: 970px) {
+  footer:has(.index-health) .key-hint { display: none; }
+}

@@ -4,7 +4,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { Database, ScanText, Trash2, RefreshCw, Brain, Folder, Check } from 'lucide-react';
 import { SearchDialog } from './SearchTools';
 import { applyPreset, currentPreset, limits, presetNames, type PerformanceSettings } from '../performance';
-import { fileSize } from './ResultActions';
+import { budgetLabel, indexStorage } from '../indexStorage';
 
 type Tools = { languages: string[]; pdf: boolean };
 type IndexConfirmation = { action: 'clear' } | { action: 'forget' | 'rebuild'; path: string };
@@ -23,10 +23,11 @@ function GroupCheckbox({ name, paths, roots, value, onChange }: {
     onChange={e => onChange(e.target.checked)} />;
 }
 
-export function DocumentSettings({ roots, indexed, folders, watching, language, settings, onApply, onClear, onClose, onManage }: {
+export function DocumentSettings({ roots, indexed, folders, watching, language, settings, onApply, onClear, onClose, onRefreshAll, onManage }: {
   roots: string[]; indexed: boolean; folders: string[]; watching: string[]; language: string;
   settings: PerformanceSettings;
   onApply: (index: boolean | undefined, auto: boolean | undefined, language: string, options: PerformanceSettings) => Promise<void>;
+  onRefreshAll: () => Promise<void>;
   onManage: (action: 'refresh' | 'forget' | 'pause' | 'rebuild', path: string) => Promise<void>;
   onClear: () => void; onClose: () => void;
 }) {
@@ -56,6 +57,9 @@ export function DocumentSettings({ roots, indexed, folders, watching, language, 
   }, [confirm, working]);
   const [packs, setPacks] = useState({ compact: false, precision: false });
   const [stats, setStats] = useState<Progress>();
+  const storage = stats ? indexStorage(stats.bytes, settings.storage_mib) : null;
+  const budgetChanged = options.storage_mib !== settings.storage_mib;
+  const [revision, reload] = React.useReducer((n: number) => n + 1, 0);
   useEffect(() => {
     let active = true;
     invoke<Tools>('document_tools').then(value => {
@@ -65,13 +69,19 @@ export function DocumentSettings({ roots, indexed, folders, watching, language, 
       }
     }).catch(e => { if (active) setMessage(String(e)); });
     invoke<typeof packs>('model_packs').then(data => { if (active && data) setPacks(data); }).catch(e => setMessage(String(e)));
+    return () => { active = false; };
+  }, [language]);
+  useEffect(() => {
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
     const poll = () => invoke<Progress>('index_status').then(p => {
       if (active) setStats(p);
-    }).catch(e => { if (active) setMessage(String(e)); });
+    }).catch(e => { if (active) setMessage(String(e)); }).finally(() => {
+      if (active) timer = setTimeout(poll, 1500);
+    });
     poll();
-    const timer = setInterval(poll, 1200);
-    return () => { active = false; clearInterval(timer); };
-  }, [language]);
+    return () => { active = false; clearTimeout(timer); };
+  }, [revision]);
 
   async function run(job: () => Promise<void>) {
     if (working) return;
@@ -93,6 +103,7 @@ export function DocumentSettings({ roots, indexed, folders, watching, language, 
       setAuto(undefined);
       onClear();
       setStats(undefined);
+      reload();
       setMessage('Index cleared for all folders.');
     });
   }
@@ -100,6 +111,7 @@ export function DocumentSettings({ roots, indexed, folders, watching, language, 
   function manage(action: 'refresh' | 'forget' | 'pause' | 'rebuild', path: string) {
     run(async () => {
       await onManage(action, path);
+      reload();
       if (roots.includes(path)) {
         if (action === 'forget') setIndex(undefined);
         if (action === 'pause' || action === 'forget') setAuto(undefined);
@@ -123,6 +135,66 @@ export function DocumentSettings({ roots, indexed, folders, watching, language, 
   return <SearchDialog title="Index & OCR" onClose={onClose} className="document-settings" busy={working}>
     <div className="document-scroll">
       <fieldset disabled={working || !!confirm}>
+        <section className="index-storage" aria-label="Index storage">
+          <div className="storage-heading">
+            <strong>Index storage</strong>
+            {storage && <span>{storage.used} of {storage.budget} used</span>}
+          </div>
+          {storage && <>
+            <div className="storage-meter" role="meter" aria-label="Index storage used"
+              aria-valuenow={Math.min(storage.percent, 100)} aria-valuemin={0} aria-valuemax={100}
+              aria-valuetext={storage.used + ' of ' + storage.budget + ' used'} data-warning={storage.ratio >= .9}>
+              <span style={{ width: Math.min(100, storage.ratio * 100) + '%' }} />
+            </div>
+            <div className="storage-summary">
+              <span>{storage.percent}% used · {storage.remaining}</span>
+              <span>All folders</span>
+            </div>
+          </>}
+          <label>Index storage budget
+            <select aria-label="Index storage budget" value={options.storage_mib}
+              onChange={e => setOptions({ ...options, storage_mib: Number(e.target.value) })}>
+              {limits.storage_mib.map(n => <option key={n} value={n}>{budgetLabel(n)}</option>)}
+            </select>
+          </label>
+          {budgetChanged && <p>{options.storage_mib > settings.storage_mib ?
+            'Apply to raise the limit and refresh all enabled folders.' :
+            'A lower limit restricts growth. It does not shrink the existing index.'}</p>}
+          {stats && <div className="index-progress" role="status">
+            <b>{(stats.entries ?? 0).toLocaleString()} entries · {stats.documents.toLocaleString()} documents</b>
+            <span>{stats.paused ? 'Paused' : stats.waiting ? 'Waiting for activity or memory use to drop' : stats.running ? 'Updating…' : stats.watching ? 'Watching ' + stats.watching + (stats.watching === 1 ? ' folder' : ' folders') : 'Idle'}</span>
+            {(stats.running || stats.paused) && <button onClick={() => run(async () => {
+              await invoke('pause_indexing', { paused: !stats.paused });
+              setStats({ ...stats, paused: !stats.paused });
+              reload();
+            })}>{stats.paused ? 'Resume' : 'Pause indexing'}</button>}
+            {!!(stats.files || stats.checked) && <small>{(stats.files ?? 0).toLocaleString()} entries checked · {stats.checked} documents · {stats.updated} updated · {stats.skipped} skipped</small>}
+            {stats.error && <small className="index-warning">{stats.error}</small>}
+          </div>}
+          {folders.length > 0 && <div className="managed-folders">
+            {folders.map(path => <div key={path} className="managed-path">
+              <div className="managed-title"><Folder /><span title={path}>{path}<small>{(watching.includes(path) ? 'Automatic' : 'Manual') + (stats?.ready?.includes(path)
+                ? (stats.running ? ' · Filenames ready' : ' · Ready')
+                : (stats?.running ? ' · Building' : ' · Refresh to build'))}</small></span></div>
+              {watching.includes(path) && <button onClick={() => manage('pause', path)}>Pause</button>}
+              <button disabled={budgetChanged} title="Refresh now" aria-label={'Refresh ' + path} onClick={() => manage('refresh', path)}><RefreshCw />Refresh</button>
+              <button disabled={budgetChanged} title="Discard and rebuild this folder’s index" aria-label={'Rebuild ' + path}
+                onClick={e => requestConfirmation(e.currentTarget, { action: 'rebuild', path })}>Rebuild</button>
+              <button title="Remove folder and its indexed text" aria-label={'Remove from index ' + path}
+                onClick={e => requestConfirmation(e.currentTarget, { action: 'forget', path })}><Trash2 />Remove</button>
+            </div>)}
+          </div>}
+          <div className="index-actions">
+            <button disabled={!folders.length || budgetChanged} onClick={() => run(async () => {
+              await onRefreshAll();
+              reload();
+              setMessage('Refreshing all enabled folders.');
+            })}><RefreshCw />Refresh all</button>
+            <button className="clear-index" onClick={e => requestConfirmation(e.currentTarget, { action: 'clear' })}>
+              <Trash2 />Clear entire index</button>
+          </div>
+          <p>Removing a folder frees space inside the index. Clearing the entire index returns disk space and stops indexing. Your files stay in place.</p>
+        </section>
         <section>
           <label><Database />Local index
             <GroupCheckbox name="Local index" roots={roots} paths={folders} value={indexChange}
@@ -154,29 +226,6 @@ export function DocumentSettings({ roots, indexed, folders, watching, language, 
             </select>
           </label>
           {!!options.live && <p>Preview up to 100 local matches after 3 characters in indexed folders. Enter runs the selected mode.</p>}
-          {stats && <div className="index-progress" role="status">
-            <b>{(stats.entries ?? 0).toLocaleString()} entries · {stats.documents.toLocaleString()} documents · {fileSize(stats.bytes)}</b>
-            <span>{stats.paused ? 'Paused' : stats.waiting ? 'Waiting for activity or memory use to drop' : stats.running ? 'Updating…' : stats.watching ? 'Watching ' + stats.watching + ' folders' : 'Idle'}</span>
-            {(stats.running || stats.paused) && <button onClick={() => run(async () => {
-              await invoke('pause_indexing', { paused: !stats.paused });
-              setStats({ ...stats, paused: !stats.paused });
-            })}>{stats.paused ? 'Resume' : 'Pause indexing'}</button>}
-            {!!(stats.files || stats.checked) && <small>{(stats.files ?? 0).toLocaleString()} entries checked · {stats.checked} documents · {stats.updated} updated · {stats.skipped} skipped</small>}
-            {stats.error && <small>{stats.error}</small>}
-          </div>}
-          {folders.length > 0 && <div className="managed-folders">
-            {folders.map(path => <div key={path} className="managed-path">
-              <Folder /><span title={path}>{path}<small>{(watching.includes(path) ? 'Automatic' : 'Manual') + (stats?.ready?.includes(path)
-                ? (stats.running ? ' · Filenames ready' : ' · Ready')
-                : (stats?.running ? ' · Building' : ' · Refresh to build'))}</small></span>
-              {watching.includes(path) && <button onClick={() => manage('pause', path)}>Pause</button>}
-              <button title="Refresh now" aria-label={'Refresh ' + path} onClick={() => manage('refresh', path)}><RefreshCw /></button>
-              <button title="Discard and rebuild this folder’s index" aria-label={'Rebuild ' + path}
-                onClick={e => requestConfirmation(e.currentTarget, { action: 'rebuild', path })}>Rebuild</button>
-              <button title="Remove folder and its indexed text" aria-label={'Remove from index ' + path}
-                onClick={e => requestConfirmation(e.currentTarget, { action: 'forget', path })}><Trash2 /></button>
-            </div>)}
-          </div>}
           <details className="index-options">
             <summary>Performance &amp; exclusions</summary>
             <label>Index when Tapp Find is idle
@@ -187,8 +236,8 @@ export function DocumentSettings({ roots, indexed, folders, watching, language, 
               <input type="checkbox" disabled={options.idle} checked={!options.continuous}
                 onChange={e => setOptions({ ...options, continuous: !e.target.checked })} />
             </label>
-            {(['workers', 'cache_mib', 'storage_mib'] as const).map(key => <label key={key}>
-              {{ workers: 'Document readers', cache_mib: 'SQLite cache per connection', storage_mib: 'Index storage budget' }[key]}
+            {(['workers', 'cache_mib'] as const).map(key => <label key={key}>
+              {{ workers: 'Document readers', cache_mib: 'SQLite cache per connection' }[key]}
               <select value={options[key]} onChange={e => setOptions({ ...options, [key]: Number(e.target.value) })}>
                 {limits[key].map(n => <option key={n} value={n}>{n}{key === 'workers' ? '' : ' MiB'}</option>)}
               </select>
@@ -200,8 +249,6 @@ export function DocumentSettings({ roots, indexed, folders, watching, language, 
               onChange={e => setOptions({ ...options, patterns: e.target.value })} /></label>
             <p>Use commas to separate names or patterns. Changes refresh indexed folders. Hybrid and Thorough can still find excluded files.</p>
           </details>
-          <button className="clear-index" onClick={e => requestConfirmation(e.currentTarget, { action: 'clear' })}>
-            <Trash2 />Clear entire index</button>
         </section>
         <section>
           <label><Brain />Offline model

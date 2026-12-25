@@ -633,7 +633,8 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
         {performance.statistics && metrics && <SearchStatistics metrics={metrics} />}
         <footer role="status">
           <span title={status}>{status}</span>
-          {indexed && !restoring && dialog !== 'documents' && <IndexHealth roots={roots} onOpen={() => setDialog('documents')} />}
+          {!restoring && <IndexHealth folders={indexFolders} budget={performance.storage_mib}
+            suspended={dialog === 'documents' || (busy && indexed)} onOpen={() => setDialog('documents')} />}
           <span className="key-hint">{busy ? 'Stop' : 'Focus search'}<kbd>{busy ? 'Esc' : shortcut}</kbd></span>
         </footer>
       </main>
@@ -647,6 +648,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
       {dialog === 'documents' && <DocumentSettings settings={performance} roots={roots} indexed={indexed} language={ocrLanguage}
         folders={indexFolders} watching={watching}
         onClear={() => { changeIndex([]); rememberWatches([]); }} onClose={() => setDialog(null)}
+        onRefreshAll={() => manage(watching, indexFolders.filter(path => !watching.includes(path)))}
         onManage={async (action, path) => {
           const update = action === 'refresh' || action === 'rebuild';
           const next = update ? watching : watching.filter(p => p !== path);
@@ -660,7 +662,8 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
           const folders = index === undefined ? indexFolders : index
             ? Array.from(new Set([...indexFolders, ...roots])) : indexFolders.filter(p => !roots.includes(p));
           const excluded = options.patterns !== performance.patterns || options.folders !== performance.folders;
-          const refresh = folders.filter(p => !next.includes(p) && (excluded || !indexFolders.includes(p)));
+          const expanded = options.storage_mib > performance.storage_mib;
+          const refresh = folders.filter(p => !next.includes(p) && (expanded || excluded || !indexFolders.includes(p)));
           const policyChanged = JSON.stringify(resourceOptions(options)) !== JSON.stringify(resourceOptions(performance));
           if (refresh.length || next.length !== watching.length || (next.length && policyChanged)) {
             await manage(next, refresh, [], options);

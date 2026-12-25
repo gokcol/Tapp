@@ -10,7 +10,13 @@
 
 Open **Index & OCR** and choose **Eco** for lighter memory use, **Balanced** to prioritize active searches, or **Performance** for more parallel work. Balanced is the default. The presets keep your index budget, exclusions and model choice. Live search remains off unless you enable it. All presets pause background indexing under memory pressure.
 
-The footer shows index health. Enable **Show search statistics** to see search time, entries checked, cached documents reused and native process memory when available.
+Enable **Show search statistics** to see search time, entries checked, cached documents reused and native process memory when available.
+
+## Manage index storage
+
+The footer shows total index size against your limit. Click **Index** to open **Index & OCR** and check the percentage used and remaining budget. Choose a higher limit and click **Apply** to refresh all enabled folders automatically.
+
+Use **Refresh all** to update every enabled folder, or choose **Refresh** or **Rebuild** beside one folder. **Remove** frees space for reuse inside the database. Choose **Clear entire index** and confirm to reclaim disk space without deleting your files.
 
 ## Return to a search
 

@@ -1830,7 +1830,9 @@ test('index controls persist across launches and require confirmation for rebuil
   await click(button('Index and OCR settings'));
   await click(container.querySelector('[aria-label="Local index"]'));
   const selects = container.querySelectorAll('.index-options select');
-  for (const [i, n] of ['1', '2', '256'].entries()) await change(selects[i], n);
+  await change(selects[0], '1');
+  await change(selects[1], '2');
+  await change(container.querySelector('[aria-label="Index storage budget"]'), '256');
   await change(container.querySelector('[placeholder="build, node_modules"]'), 'build');
   await click(container.querySelector('.index-options input[type="checkbox"]'));
   await click(button('Apply'));
@@ -2344,7 +2346,8 @@ test('performance presets preserve disk budget, exclusions, model, opt-ins and c
     await click(button(name));
     assert.equal(button(name).getAttribute('aria-pressed'), 'true');
     assert.equal(+live().value, delay);
-    assert.deepEqual([...container.querySelectorAll('.index-options select')].map(s => +s.value), [workers, cache, 2048]);
+    assert.deepEqual([...container.querySelectorAll('.index-options select')].map(s => +s.value), [workers, cache]);
+    assert.equal(container.querySelector('[aria-label="Index storage budget"]').value, '2048');
   }
   await click(button('Cancel'));
   assert.deepEqual(JSON.parse(localStorage.getItem('tapp-performance')), saved);
@@ -2389,4 +2392,51 @@ test('restart recovers only opted-in incomplete manual indexes and avoids duplic
   await click(button('Index and OCR settings'));
   await click(button('Cancel'));
   assert.equal(calls.filter(c => c.command === 'manage_index').length, 1);
+});
+
+test('global storage remains visible outside indexed roots and links to management', async () => {
+  await unmount();
+  localStorage.setItem('tapp-performance', JSON.stringify({ storage_mib: 2048 }));
+  localStorage.setItem('tapp-index-folders', JSON.stringify(['/manual', '/watch']));
+  localStorage.setItem('tapp-watch-folders', JSON.stringify(['/watch']));
+  indexState = { bytes: 1536 * 1024 * 1024, documents: 123, entries: 200, ready: ['/watch', '/manual'], interrupted: [] };
+  Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+  try {
+    await mount();
+    const indicator = container.querySelector('.index-health');
+    assert.match(indicator.textContent, /Index ready · 1.5 GiB \/ 2 GiB/);
+    await click(indicator);
+    assert.equal(container.querySelector('[role=meter]').getAttribute('aria-valuenow'), '75');
+    assert.match(container.textContent, /75% used · 512 MiB remaining/);
+    const last = () => calls.filter(c => c.command === 'manage_index').at(-1).args;
+    await click(button('Refresh all'));
+    assert.deepEqual(last(), { watch: ['/watch'], refresh: ['/manual'], forget: [], policy: last().policy });
+    const budget = container.querySelector('[aria-label="Index storage budget"]');
+    await change(budget, '4096');
+    assert.ok(button('Refresh all').disabled);
+    assert.match(container.textContent, /Apply to raise the limit/);
+    assert.equal(last().policy.storage_mib, 2048);
+    await click(button('Apply'));
+    assert.deepEqual(last().refresh, ['/manual']);
+    assert.deepEqual(last().watch, ['/watch']);
+    assert.equal(last().policy.storage_mib, 4096);
+    assert.match(container.querySelector('.index-health').textContent, /1.5 GiB \/ 4 GiB/);
+    assert.equal(JSON.parse(localStorage.getItem('tapp-performance')).storage_mib, 4096);
+  } finally { delete document.visibilityState; }
+});
+
+test('a retained index over budget shows its actual size and confirms before clearing', async () => {
+  indexState = { bytes: 768 * 1024 * 1024, documents: 8, entries: 10, ready: [], interrupted: [] };
+  await click(button('Index and OCR settings'));
+  assert.equal(container.querySelector('[role=meter]').getAttribute('aria-valuenow'), '100');
+  assert.match(container.textContent, /150% used · 256 MiB over budget/);
+  assert.ok(button('Refresh all').disabled);
+  await click(button('Clear entire index'));
+  await click(button('Keep index'));
+  assert.ok(!calls.some(c => c.command === 'clear_document_index'));
+  await click(button('Clear entire index'));
+  indexState = { ...indexState, bytes: 0, documents: 0, entries: 0 };
+  await click(button('Confirm deletion for all folders'));
+  assert.equal(calls.filter(c => c.command === 'clear_document_index').length, 1);
+  assert.match(container.textContent, /0 MiB of 512 MiB used/);
 });

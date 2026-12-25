@@ -133,7 +133,7 @@ Open **Index & OCR** below the query field. Indexing, automatic updates, live pr
 3. Optionally enable **Search as you type** and choose a delay of 200, 400 or 800 ms. Three or more characters trigger a Local preview of up to 100 matches. Editing the query cancels the previous preview. **Enter** runs the full search in your selected mode. Hidden items, package contents, trash and folder totals require a manual search.
 4. Enable **Update automatically** to refresh at launch and track changes while Tapp Find is open. Changes inside a folder usually update just the affected files or subfolders. Missed or ambiguous notifications can trigger a full refresh. Background indexing skips hidden items, package contents, trash, symlinks and OCR. For OCR, run a normal content scan in the chosen language before using cached results.
 
-When all selected folders have indexing enabled, the footer shows **Index ready**, **Index updating**, **Index paused**, **Index waiting** or **Check index**. Click the status to open **Index & OCR** for folder details. If a preview needs a ready index, choose **Hybrid** and press **Enter** for a fresh scan. If the index is temporarily busy, retry in a moment.
+The **Index** indicator stays in the footer while any folders are configured or the database occupies disk space. It shows total database size against the storage limit across all folders. Click it to open **Index & OCR** for status and controls. If a preview needs a ready index, choose **Hybrid** and press **Enter** for a fresh scan. If the index is temporarily busy, retry in a moment.
 
 If you quit during a full refresh, Tapp Find retries unfinished folders at the next launch, including manually indexed folders that still have indexing enabled. It rechecks the files and reuses unchanged document text. You can leave automatic updates off.
 
@@ -155,11 +155,14 @@ Enable **Show search statistics**, click **Apply** and run a search to see elaps
 
 **Managing the index**
 
-- Tapp Find indexes filenames and metadata before adding text and reserves up to 4 MiB for filename changes. When the text budget fills, **Local** keeps searching the catalog and available text. Use **Hybrid** for complete document coverage within the supported limits. If an older unfinished index has too little room for filenames, use **Rebuild** after confirming that you want to discard that folder's cached data, narrow the scope, or increase storage.
-- **Pause indexing** suspends background work until you resume. **Pause** beside a folder turns off automatic updates for that folder. Click refresh to catch up after manual changes or a disconnected drive. **Rebuild** discards the folder's index and starts over after confirmation.
-- **Performance & exclusions** applies across indexed folders. Adjust the reader count, choose when indexing pauses, set the cache to 2–16 MiB or choose a 128–4,096 MiB database budget. The default budget is 512 MiB. Lowering the budget limits growth. Clearing the database reclaims space.
+- **Index storage** at the top of **Index & OCR** shows the percentage used, database size, limit and remaining budget. Choose a budget of 128–4,096 MiB (default 512 MiB) and click **Apply**. Raising the budget refreshes all enabled folders automatically. Lowering it limits future growth.
+- Use **Refresh all** or **Refresh** beside one folder to catch up after changes. **Rebuild** discards that folder's cached data and starts over after confirmation.
+- **Remove** frees space for reuse inside the database. An indexed parent folder can add those documents again. To reclaim disk space, choose **Clear entire index** and confirm. This deletes the database and resets indexing for every folder. Your original files stay intact.
+- Tapp Find indexes filenames and metadata first and reserves up to 4 MiB for filename changes. When the text budget fills, **Local** keeps searching the catalog and available text. Use **Hybrid** for complete document coverage within the supported limits.
+- **Pause indexing** suspends background work until you resume. **Pause** beside a folder turns off automatic updates for that folder.
+- **Performance & exclusions** applies across indexed folders. Adjust the reader count, choose when indexing pauses or set the cache to 2–16 MiB per connection.
 - Exclude folder names such as `build, node_modules` and file patterns such as `*.tmp, draft-?.pdf`. Matching ignores case. `*` matches any sequence and `?` matches one character. Applying new exclusions refreshes enabled folders. Hybrid and Thorough can still find excluded files.
-- The database stores unencrypted paths, file metadata, document text, match locations and passage vectors locally. Turning off indexing retains existing data. Remove a folder with the trash button and confirm, or use **Clear entire index** to delete the database and reset indexing for every folder. A parent folder that is still being indexed can add those documents again. Extracted text over 4 MiB can be searched directly but is omitted from the cache.
+- The database stores unencrypted paths, file metadata, document text, match locations and passage vectors locally. Turning off indexing retains existing data. Extracted text over 4 MiB can be searched directly but is omitted from the cache.
 
 **OCR**
 

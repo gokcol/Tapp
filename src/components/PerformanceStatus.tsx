@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { indexStorage } from '../indexStorage';
 import { fileSize } from './ResultActions';
 
 export type IndexState = {
-  interrupted: string[]; ready: string[]; running: boolean; paused: boolean;
+  bytes: number; interrupted: string[]; ready: string[]; running: boolean; paused: boolean;
   waiting: boolean; watching: number; error: string;
 };
 export function indexHealth() {
@@ -11,9 +12,12 @@ export function indexHealth() {
 }
 
 // Refresh while work is pending. An idle, manual index has no timer.
-export function IndexHealth({ roots, onOpen }: { roots: string[]; onOpen: () => void }) {
+export function IndexHealth({ folders, budget, suspended, onOpen }: {
+  folders: string[]; budget: number; suspended: boolean; onOpen: () => void;
+}) {
   const [state, setState] = useState<IndexState>();
   useEffect(() => {
+    if (suspended) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     let pending = false;
@@ -36,13 +40,17 @@ export function IndexHealth({ roots, onOpen }: { roots: string[]; onOpen: () => 
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', refresh);
     };
-  }, [roots]);
-  if (!state) return null;
-  const ready = roots.every(p => state.ready?.includes(p) && !state.interrupted?.includes(p));
+  }, [folders, suspended]);
+  if (!state || (!folders.length && !state.bytes)) return null;
+  const { used, budget: limit, ratio } = indexStorage(state.bytes ?? 0, budget);
+  const ready = folders.every(p => state.ready?.includes(p) && !state.interrupted?.includes(p));
   const label = state.error ? 'Check index' : state.paused ? 'Index paused' : state.waiting ? 'Index waiting' :
-    state.running ? 'Index updating' : ready ? 'Index ready' : 'Check index';
-  return <button className="index-health" data-warning={label === 'Check index'} onClick={onOpen}
-    title={state.error || 'View index details and settings'}>{label}</button>;
+    state.running ? 'Index updating' : !folders.length ? 'Stored index' : ready ? 'Index ready' : 'Check index';
+  return <button className="index-health" data-warning={label === 'Check index' || ratio >= .9} aria-haspopup="dialog"
+    onClick={e => { e.currentTarget.focus({ preventScroll: true }); onOpen(); }}
+    title={state.error || 'Manage index storage, refresh or clear cached data'}>
+    {label} · {used} / {limit}
+  </button>;
 }
 
 export type Metrics = { ms: number; scanned: number; reused: number };

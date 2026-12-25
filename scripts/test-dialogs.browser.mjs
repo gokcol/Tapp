@@ -29,7 +29,7 @@ function mockDesktop() {
           return args.handler;
         case 'document_tools': return { languages: ['eng'], pdf: true };
         case 'model_packs': return { compact: true, precision: true };
-        case 'index_status': return { documents: 0, entries: 0, bytes: 0 };
+        case 'index_status': return { documents: 12, entries: 42, bytes: 384 * 1024 * 1024, ready: [], interrupted: [] };
         case 'manage_index':
           if (!failedOnce) {
             failedOnce = true;
@@ -118,6 +118,19 @@ try {
       assert.ok(scrolled, 'The test must exercise a long settings form');
     },
   });
+
+  // Stored data remains manageable even with no active index folders.
+  const usage = page.locator('.index-health');
+  await usage.click();
+  assert.match(await usage.textContent(), /384 MiB \/ 512 MiB/);
+  assert.equal(await dialog.getByRole('meter').getAttribute('aria-valuenow'), '75');
+  await dialog.getByLabel('Index storage budget').selectOption('4096');
+  assert.ok(await button('Refresh all', dialog).isDisabled());
+  await button('Cancel', dialog).click();
+  await dialog.waitFor({ state: 'detached' });
+  assert.ok(await focused(usage));
+  assert.match(await usage.textContent(), /512 MiB/);
+  console.log('PASS', engine, 'Index usage and budget cancellation');
 
   // These actions take effect immediately. Inspect the safe route without
   // deleting anything, including when the form has been scrolled.
