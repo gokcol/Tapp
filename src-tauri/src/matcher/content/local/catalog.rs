@@ -353,13 +353,12 @@ pub(crate) fn check_ready(q: &Query, cancel: &AtomicBool) -> std::result::Result
     } else {
         "Local index not ready. Refresh the selected folders in Index & OCR or choose Hybrid."
     };
-    let path = q.index_file.as_ref().ok_or(missing)?;
-    if !path
-        .try_exists()
-        .map_err(|_| "Cannot access the local index.")?
-    {
-        return Err(missing.into());
-    }
+    let path = q
+        .index_file
+        .as_ref()
+        .ok_or("Cannot locate the local index. Choose Hybrid.")?;
+    // Let SQLite open the snapshot directly. A separate file-existence
+    // probe may disagree with a packaged Windows app's redirected file.
     let check = || -> Result<bool> {
         let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.busy_timeout(std::time::Duration::from_millis(25))?;
@@ -371,30 +370,71 @@ pub(crate) fn check_ready(q: &Query, cancel: &AtomicBool) -> std::result::Result
         }
         Ok(true)
     };
-    // A short writer lock or Windows sharing violation is different from a
-    // missing snapshot. Never start a filesystem scan for a local preview.
+    wait_for_snapshot(check, path, cancel, missing)
+}
+
+// Retry a short writer lock, sharing violation or a snapshot that has just
+// started publishing. Never create a database or fall back to a disk scan.
+fn wait_for_snapshot(
+    mut check: impl FnMut() -> Result<bool>,
+    path: &Path,
+    cancel: &AtomicBool,
+    missing: &str,
+) -> std::result::Result<(), String> {
     use rusqlite::ErrorCode::{CannotOpen, DatabaseBusy, DatabaseLocked, SystemIoFailure};
-    for attempt in 0..3 {
+    for delay in [10, 20, 0] {
         if cancel.load(Ordering::Relaxed) {
             return Err("Search cancelled.".into());
         }
         match check() {
             Ok(true) => return Ok(()),
-            Ok(false) => return Err(missing.into()),
+            Ok(false) if delay == 0 => return Err(missing.into()),
+            Ok(false) => (),
             Err(e)
                 if matches!(
                     e.sqlite_error_code(),
                     Some(DatabaseBusy | DatabaseLocked | CannotOpen | SystemIoFailure)
                 ) =>
             {
-                if attempt < 2 {
-                    std::thread::sleep(std::time::Duration::from_millis(10 << attempt));
+                if delay == 0 {
+                    if e.sqlite_error_code() == Some(CannotOpen)
+                        && path
+                            .symlink_metadata()
+                            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                    {
+                        return Err(missing.into());
+                    }
+                    return Err("Local index temporarily unavailable. Try the search again.".into());
                 }
             }
             Err(e) => return Err(format!("Cannot read the local index. {e}")),
         }
+        std::thread::sleep(std::time::Duration::from_millis(delay));
     }
-    Err("Local index temporarily unavailable. Try the search again.".into())
+    unreachable!()
+}
+
+#[test]
+fn a_publishing_snapshot_gets_a_bounded_retry_before_reporting_missing() {
+    let cancel = AtomicBool::new(false);
+    let mut attempts = 0;
+    let mut probe = || {
+        attempts += 1;
+        Ok(attempts == 2)
+    };
+    let path = Path::new("unused");
+    assert!(wait_for_snapshot(&mut probe, path, &cancel, "missing").is_ok());
+    assert_eq!(attempts, 2);
+    let stopped = wait_for_snapshot(
+        || {
+            cancel.store(true, Ordering::Relaxed);
+            Ok(false)
+        },
+        path,
+        &cancel,
+        "missing",
+    );
+    assert_eq!(stopped.unwrap_err(), "Search cancelled.");
 }
 
 pub(crate) fn read(
@@ -407,9 +447,6 @@ pub(crate) fn read(
         .try_read()
         .map_err(|_| "Index is being cleared.")?;
     let missing = "Build the selected folders in Index & OCR first, or choose Hybrid.";
-    if !db.is_file() {
-        return Err(missing.into());
-    }
     let mut read = || -> Result<bool> {
         let mut conn = Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         conn.busy_timeout(std::time::Duration::from_millis(150))?;

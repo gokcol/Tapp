@@ -87,6 +87,7 @@ impl Schedule {
 impl Default for Service {
     fn default() -> Self {
         Self {
+            database: Default::default(),
             worker: Mutex::new(None),
             status: Shared::default(),
             activity: Arc::new(Mutex::new(Instant::now())),
@@ -94,6 +95,7 @@ impl Default for Service {
     }
 }
 pub(crate) struct Service {
+    database: std::sync::OnceLock<PathBuf>,
     activity: Arc<Mutex<Instant>>,
     worker: Mutex<Option<Worker>>,
     status: Shared,
@@ -156,12 +158,18 @@ impl Service {
     }
 }
 
-fn database(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    Ok(app
-        .path()
-        .app_local_data_dir()
-        .map_err(|e| e.to_string())?
-        .join(local::FILE))
+// Resolve once per app. Status, maintenance and every search must use the
+// same path even when a packaged app runs commands on different threads.
+pub(crate) fn database(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let service = app.state::<Service>();
+    if let Some(path) = service.database.get() {
+        return Ok(path.clone());
+    }
+    let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    Ok(service
+        .database
+        .get_or_init(|| dir.join(local::FILE))
+        .clone())
 }
 
 #[tauri::command]

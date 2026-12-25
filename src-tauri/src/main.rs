@@ -70,11 +70,7 @@ fn prepare_index(app: &tauri::AppHandle, query: &mut search::Query) {
             .iter()
             .any(|r| matches!(r.op.as_str(), "semantic" | "smart"))
     {
-        query.index_file = app
-            .path()
-            .app_local_data_dir()
-            .ok()
-            .map(|d| d.join(matcher::content::local::FILE));
+        query.index_file = maintenance::database(app).ok();
     }
 }
 

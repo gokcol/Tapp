@@ -160,6 +160,7 @@ fn locked_or_unreadable_index_is_distinct_from_a_missing_preview() {
     let cancel = AtomicBool::new(false);
     let check = || local::catalog::check_ready(&q, &cancel);
     assert!(check().unwrap_err().contains("Press Enter"));
+    assert!(!db.exists(), "A preview must never create a missing index");
     build_fixture(&db, &[root], q.policy.clone());
     let writer = rusqlite::Connection::open(&db).unwrap();
     writer.execute_batch("BEGIN EXCLUSIVE").unwrap();

@@ -187,8 +187,13 @@ try {
     const s = await window.__TAURI_INTERNALS__.invoke('index_status');
     return s.ready.includes(root) && !s.running;
   }, fixture);
-  await query.fill(phrase);
-  await status.filter({hasText:/Preview · 1 match\b/}).waitFor();
+  // Verify each preview independently. A prior successful preview must
+  // never satisfy the next assertion while the debounce timer is pending.
+  for (const term of [phrase, 'opening scene', phrase]) {
+    await query.fill(term);
+    await status.filter({hasText:/Preview · 1 match\b/}).waitFor();
+    await page.locator('.inline-preview mark').filter({hasText:term}).waitFor();
+  }
   assert.equal(await page.getByRole('combobox', {name:'Search mode'}).inputValue(), 'hybrid');
   await query.press('Enter');
   await status.filter({hasText:/Finished · 1 match\b/}).waitFor();
