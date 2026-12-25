@@ -19,7 +19,7 @@ const calls = [];
 Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
   writeText: async text => calls.push({ command: 'copy', text }),
 } });
-let nextExcerpts, nextReport, discoveryProgress, indexRequest;
+let indexState, nextExcerpts, nextReport, discoveryProgress, indexRequest;
 let receiveUpdate, revealError, chosenFolders, exportPath, dialogError, locations, searchStart;
 const { AppLayout } = loadComponents(fileURLToPath(new URL('../src/components/AppLayout.tsx', import.meta.url)), {
   '@tauri-apps/api/core': { invoke: async (command, args) => {
@@ -27,6 +27,8 @@ const { AppLayout } = loadComponents(fileURLToPath(new URL('../src/components/Ap
     if (command === 'document_tools') return { languages: ['eng', 'tur'], pdf: true };
     if (command === 'model_packs') return { compact: true, precision: false };
     if (command === 'import_model') return 'precision';
+    if (command === 'index_status') return indexState;
+    if (command === 'process_memory') return 20_000_000;
     if (command === 'manage_index') return indexRequest;
     if (command === 'discover') return nextReport;
     if (command === 'match_page') return nextExcerpts;
@@ -63,7 +65,7 @@ async function unmount() {
   container.remove();
 }
 beforeEach(async () => {
-  nextExcerpts = nextReport = indexRequest = undefined;
+  indexState = nextExcerpts = nextReport = indexRequest = undefined;
   localStorage.clear();
   calls.length = 0;
   revealError = undefined;
@@ -1204,6 +1206,128 @@ test('a saved Name + Content search restores literal text, extra filters and the
   assert.equal(searchMode().value, 'fast');
 });
 
+test('search history reruns submitted criteria, restores folders and branches after going back', async () => {
+  chosenFolders = ['/work', '/projects'];
+  await chooseFolders();
+  await change(queryScope(), 'content');
+  await change(searchMode(), 'thorough');
+  await change(queryInput(), 'contract terms');
+  await change(container.querySelector('[aria-label="Add quick filter"]'), 'pdf');
+  await press(queryInput(), 'Enter');
+  const first = lastSearch().query;
+  await change(queryInput(), 'draft edited while running');
+  await results([makeRow(1)]);
+  await click(button('New search'));
+  chosenFolders = ['/archive'];
+  await chooseFolders();
+  await change(queryInput(), 'invoices');
+  await press(queryInput(), 'Enter');
+  const second = lastSearch().query;
+  await results([makeRow(2)]);
+  await click(button('Previous search'));
+  assert.equal(searches().length, 3);
+  assert.deepEqual(lastSearch().query, first);
+  assert.equal(queryScope().value, 'content');
+  assert.equal(queryInput().value, 'contract terms');
+  assert.equal(button('Previous search').disabled, true);
+  assert.equal(container.querySelector('.row'), null);
+  await results([]);
+  await click(button('Next search'));
+  assert.deepEqual(lastSearch().query, second);
+  await results([]);
+  await click(button('Previous search'));
+  await results([]);
+  await change(queryInput(), 'new branch');
+  await press(queryInput(), 'Enter');
+  await results([]);
+  assert.equal(button('Next search').disabled, true);
+  await press(button('Saved searches'), 'ArrowUp');
+  assert.match(document.activeElement.textContent, /invoices/);
+  await click(document.activeElement);
+  assert.deepEqual(lastSearch().query, second);
+  assert.equal(searches().length, 7);
+});
+
+test('recent searches are session-only, deduplicated and limited to ten completed searches', async () => {
+  for (let i = 0; i <= 10; i++) {
+    await change(queryInput(), 'private-' + i);
+    await press(queryInput(), 'Enter');
+    await results([]);
+  }
+  await change(queryInput(), 'private-3');
+  await press(queryInput(), 'Enter');
+  await results([]);
+  await change(queryInput(), 'cancelled');
+  await press(queryInput(), 'Enter');
+  await act(async () => finish(0, true));
+  assert.doesNotMatch(JSON.stringify(localStorage), /private-/);
+  await click(button('Saved searches'));
+  const recent = [...container.querySelectorAll('.history-item button')];
+  assert.equal(recent.length, 10);
+  assert.match(recent[0].textContent, /private-3/);
+  assert.doesNotMatch(container.querySelector('.saved-menu').textContent, /private-0|cancelled/);
+  await click(recent[1]);
+  assert.equal(queryInput().value, 'private-10');
+  await results([makeRow(1)]);
+  const folders = localStorage.getItem('myfind-recent');
+  await libraryAction('Clear recent searches');
+  assert.equal(container.querySelector('.history-arrows'), null);
+  assert.equal(container.querySelectorAll('.row').length, 1);
+  assert.equal(localStorage.getItem('myfind-recent'), folders);
+  await press(queryInput(), 'Enter');
+  await results([]);
+  assert.ok(container.querySelector('.history-arrows'));
+  await unmount();
+  await mount();
+  assert.equal(container.querySelector('.history-arrows'), null);
+});
+
+test('search history resolves relative dates at replay and skips failed searches', async t => {
+  const march = new Date(2026, 2, 31, 12).getTime();
+  t.mock.timers.enable({ apis: ['Date'], now: march });
+  await change(queryInput(), 'created last month');
+  await press(queryInput(), 'Enter');
+  await results([]);
+  await change(queryInput(), 'failed attempt');
+  searchStart = Promise.reject(Error('Unavailable'));
+  await press(queryInput(), 'Enter');
+  searchStart = undefined;
+  t.mock.timers.tick(new Date(2026, 3, 1, 12).getTime() - march);
+  await click(button('Previous search'));
+  assert.deepEqual(lastSearch().query.rules, [
+    { field: 'created', op: 'after', value: String(new Date(2026, 2, 1).getTime() - 1) },
+    { field: 'created', op: 'before', value: String(new Date(2026, 3, 1).getTime()) },
+  ]);
+  await results([]);
+  await click(button('Saved searches'));
+  assert.equal(container.querySelectorAll('.history-item').length, 1);
+});
+
+test('live previews and refinements stay out of history and Back to results is instant', async t => {
+  await unmount();
+  localStorage.setItem('tapp-index-folders', JSON.stringify(['/sample']));
+  localStorage.setItem('tapp-performance', JSON.stringify({ live: 200 }));
+  await mount();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  await change(queryInput(), 'first');
+  await act(async () => { t.mock.timers.tick(300); });
+  assert.equal(lastSearch().query.live_preview, true);
+  await results([]);
+  assert.equal(container.querySelector('.history-arrows'), null);
+  await press(queryInput(), 'Enter');
+  await results([makeRow(1)]);
+  await click(button('Search within results'));
+  await change(container.querySelector('[aria-label="Refinement query"]'), 'invoice');
+  await click(button('Search results'));
+  await results([]);
+  await click(button('Back to results'));
+  assert.equal(container.querySelectorAll('.row').length, 1);
+  assert.equal(searches().length, 3);
+  await click(button('Saved searches'));
+  assert.equal(container.querySelectorAll('.history-item').length, 1);
+  assert.match(container.querySelector('.history-item').textContent, /first/);
+});
+
 test('legacy saved searches restore stored rules without interpreting the display name', async () => {
   await unmount();
   const legacy = { name: 'Images', roots: ['/archive'], rules: [{ field: 'name', op: 'starts', value: 'IMG_' }] };
@@ -1461,7 +1585,9 @@ test('content previews show literal text, support navigation and never leak exce
   await change(container.querySelector('[aria-label="Search scope"]'), 'content');
   await change(queryInput(), 'İstanbul');
   await press(queryInput(), 'Enter');
-  await results([{ ...makeRow(1), previews, match_count: 7 }, makeRow(2)]);
+  nextExcerpts = { previews: [...previews, ...[8, 9, 10].map(n => ({ ...previews[0], location: 'Page ' + n }))],
+    match_count: 7 };
+  await results([{ ...makeRow(1), previews: [previews[0]], match_count: 7 }, makeRow(2)]);
   const row = container.querySelector('.row');
   assert.equal(row.querySelector('.inline-preview mark').textContent, 'İstanbul');
   await click(row);
@@ -1475,7 +1601,7 @@ test('content previews show literal text, support navigation and never leak exce
   assert.equal(details.querySelector('.preview-location').textContent, 'Page 7');
   assert.equal(details.querySelector('mark').textContent, 'İSTANBUL');
   assert.equal(button('Next match').disabled, false);
-  assert.equal(details.querySelectorAll('.match-list mark').length, 2);
+  assert.equal(details.querySelectorAll('.match-list mark').length, 5);
   await click(button('Copy excerpt'));
   assert.deepEqual(calls.at(-1), { command: 'copy', text: 'Another İSTANBUL document' });
   await press(button('Matches', details), 'ArrowRight');
@@ -1761,6 +1887,82 @@ test('search within results sends only visible paths, isolates the draft and res
   assert.equal(container.querySelectorAll('.row').length, 2);
   await press(queryInput(), 'Enter');
   assert.equal(lastSearch().query.within, undefined);
+});
+
+test('single-excerpt rows expand only for a stable selection in Matches after search completes', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const advance = () => act(async () => t.mock.timers.tick(150));
+  const requests = () => calls.filter(c => c.command === 'match_page');
+  const snippet = n => ({ before: '', hit: 'tax', after: ' period', location: 'Page ' + n });
+  const row = id => ({ ...makeRow(id), previews: [snippet(1)], match_count: 7 });
+  await change(queryScope(), 'content');
+  await change(queryInput(), 'tax');
+  await press(queryInput(), 'Enter');
+  await act(async () => batch([row(1), row(2)]));
+  await click(container.querySelector('.row'));
+  await advance();
+  assert.equal(requests().length, 0);
+  assert.ok(button('Next match').disabled);
+  assert.equal(container.querySelector('.match-excerpt mark').textContent, 'tax');
+  await act(async () => finish(2));
+  await click(container.querySelectorAll('.row')[1]);
+  await click(button('Details', container.querySelector('.details')));
+  await advance();
+  assert.equal(requests().length, 0);
+  nextExcerpts = { previews: [1,2,3,4,5].map(snippet), match_count: 7, page_hits: {1: 0, 6: 5, 7: 6} };
+  await click(button('Matches', container.querySelector('.details')));
+  await advance();
+  assert.equal(requests().length, 1);
+  assert.equal(requests()[0].args.offset, 0);
+  assert.deepEqual(requests()[0].args.file, makeRow(2));
+  assert.equal(container.querySelectorAll('.match-list mark').length, 5);
+  await click(button('Next match'));
+  await click(button('Previous match'));
+  assert.equal(container.querySelectorAll('.match-list mark').length, 5);
+  nextExcerpts = { previews: [6,7].map(snippet), match_count: 7, page_hits: {1: 0, 6: 5, 7: 6} };
+  await change(container.querySelector('[aria-label="Jump to matching location"]'), '6');
+  assert.equal(container.querySelector('.details .preview-location').textContent, 'Page 7');
+  await click(button('Previous match'));
+  nextExcerpts = { previews: [1,2,3,4,5].map(snippet), match_count: 7 };
+  await click(button('Previous match'));
+  assert.equal(container.querySelector('.details .preview-location').textContent, 'Page 5');
+  assert.deepEqual(requests().map(c => c.args.offset), [0, 5, 0]);
+});
+
+test('early paging requests the right offset and discards replies for a previous selection', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const snippet = n => ({ before: '', hit: 'tax', after: '', location: 'Page ' + n });
+  await change(queryScope(), 'content');
+  await change(queryInput(), 'tax');
+  await press(queryInput(), 'Enter');
+  await results([{ ...makeRow(1), previews: [snippet(1)], match_count: 6 },
+    { ...makeRow(2), previews: [snippet(3)], match_count: 1 }]);
+  await click(container.querySelector('.row'));
+  let resolve;
+  nextExcerpts = new Promise(r => { resolve = r; });
+  await click(button('Next page of matches'));
+  assert.equal(calls.at(-1).args.offset, 5);
+  await click(container.querySelectorAll('.row')[1]);
+  await act(async () => resolve({ previews: [snippet(6)], match_count: 6 }));
+  await act(async () => t.mock.timers.tick(200));
+  assert.equal(container.querySelector('.details .preview-location').textContent, 'Page 3');
+  assert.equal(calls.filter(c => c.command === 'match_page').length, 1);
+});
+
+test('a changed match count leaves the initial excerpt in place without repeatedly fetching', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const first = { before: '', hit: 'tax', after: ' report', location: 'Page 1' };
+  await change(queryScope(), 'content');
+  await change(queryInput(), 'tax');
+  await press(queryInput(), 'Enter');
+  await results([{ ...makeRow(1), previews: [first], match_count: 2 }]);
+  nextExcerpts = { match_count: 1, previews: [{ ...first, after: ' changed' }] };
+  await click(container.querySelector('.row'));
+  await act(async () => t.mock.timers.tick(200));
+  assert.match(container.querySelector('.match-preview [role="alert"]').textContent, /Matches changed/);
+  assert.equal(container.querySelector('.match-excerpt').textContent, 'tax report');
+  await act(async () => t.mock.timers.tick(1000));
+  assert.equal(calls.filter(c => c.command === 'match_page').length, 1);
 });
 
 test('the matches panel loads another page only on request and uses the completed criteria', async () => {
@@ -2124,4 +2326,67 @@ test('index deletion, removal and rebuild offer a safe choice before any change'
   }
   assert.ok(!calls.slice(count).some(c => ['manage_index', 'clear_document_index'].includes(c.command)));
   assert.deepEqual(JSON.parse(localStorage.getItem('tapp-index-folders')), ['/sample']);
+});
+
+test('performance presets preserve disk budget, exclusions, model, opt-ins and custom values', async () => {
+  await unmount();
+  const saved = { storage_mib: 2048, folders: 'Vendor', patterns: '*.tmp', model: 'compact' };
+  localStorage.setItem('tapp-performance', JSON.stringify(saved));
+  await mount();
+  await click(button('Index and OCR settings'));
+  const live = () => container.querySelector('[aria-label="Search as you type"]');
+  assert.equal(button('Balanced').getAttribute('aria-pressed'), 'true');
+  await click(button('Performance'));
+  assert.equal(live().value, '0');
+  await change(live(), '400');
+  assert.match(container.textContent, /Custom settings/);
+  for (const [name, workers, cache, delay] of [['Balanced', 2, 4, 400], ['Eco', 1, 2, 800], ['Performance', 4, 8, 200]]) {
+    await click(button(name));
+    assert.equal(button(name).getAttribute('aria-pressed'), 'true');
+    assert.equal(+live().value, delay);
+    assert.deepEqual([...container.querySelectorAll('.index-options select')].map(s => +s.value), [workers, cache, 2048]);
+  }
+  await click(button('Cancel'));
+  assert.deepEqual(JSON.parse(localStorage.getItem('tapp-performance')), saved);
+  await click(button('Index and OCR settings'));
+  await click(button('Performance'));
+  await click(button('Apply'));
+  assert.deepEqual(JSON.parse(localStorage.getItem('tapp-performance')), {
+    ...saved, workers: 4, cache_mib: 8, live: 0, continuous: true, idle: false, statistics: false,
+  });
+  await change(queryInput(), 'test');
+  await click(button('Search'));
+  assert.equal(lastSearch().query.policy.continuous, true);
+  assert.equal('statistics' in lastSearch().query.policy, false);
+  await results([]);
+  assert.equal(calls.some(c => c.command === 'process_memory'), false);
+});
+
+test('search statistics sample memory on completion only and clear on a new search', async () => {
+  await click(button('Index and OCR settings'));
+  await click(container.querySelector('.live-setting input[type=checkbox]'));
+  await click(button('Apply'));
+  await change(queryInput(), 'test');
+  await click(button('Search'));
+  const samples = () => calls.filter(c => c.command === 'process_memory').length;
+  assert.equal(samples(), 0);
+  await results([makeRow(1)]);
+  assert.equal(samples(), 1);
+  assert.match(container.querySelector('.search-statistics').textContent, /100 ms · 1 checked · 0 reused · 20.*native memory/);
+  await click(button('Search'));
+  assert.equal(container.querySelector('.search-statistics'), null);
+  assert.equal(samples(), 1);
+});
+
+test('restart recovers only opted-in incomplete manual indexes and avoids duplicate watches', async () => {
+  await unmount();
+  localStorage.setItem('tapp-index-folders', JSON.stringify(['/sample', '/watch', '/done']));
+  localStorage.setItem('tapp-watch-folders', JSON.stringify(['/watch', '/removed']));
+  indexState = { interrupted: ['/sample', '/watch', '/removed'], ready: ['/done'], documents: 2, bytes: 4096 };
+  await mount();
+  assert.deepEqual(calls.filter(c => c.command === 'manage_index').map(c => c.args),
+    [{ refresh: ['/sample'], watch: ['/watch'], forget: [] }]);
+  await click(button('Index and OCR settings'));
+  await click(button('Cancel'));
+  assert.equal(calls.filter(c => c.command === 'manage_index').length, 1);
 });

@@ -12,6 +12,7 @@ const defaults = {
   language: 'en', mode: 'hybrid', ...ruleDefaults,
 };
 type Options = typeof defaults;
+export type SearchRecipe = { roots: string[]; text: string; manual: FilterRule[]; options: Options };
 type Language = { name: string; code: string; [key: string]: string };
 const FILTER_KEY = 'myfind-custom-filters';
 type Saved = {
@@ -232,7 +233,17 @@ export function useSearchDraft(
     setAdvanced(false);
   }
 
+  // Retain the editable inputs so replay resolves relative dates at search time.
+  function restoreRecipe(recipe: SearchRecipe) {
+    setText(recipe.text);
+    setManual(recipe.manual);
+    setOptions(recipe.options);
+    setAdvanced(false);
+  }
+
+  const recipe: SearchRecipe = { roots, text, manual, options };
   return {
+    recipe, restoreRecipe,
     text, setText, languages, importPack, query, forRun, advanced, setAdvanced, modifiers, hasCriteria, addPreset, presetIndex, clear,
     scope, setScope: changeOption('scope'), contentSearch,
     mode: query.mode, setMode: changeOption('mode'), language, setLanguage: changeOption('language'),

@@ -5,7 +5,7 @@ use crate::search::{kind, millis, Query};
 use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension, Result};
 use std::{
     fs::Metadata,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -15,6 +15,7 @@ use std::{
 pub(super) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS scopes(
  id INTEGER PRIMARY KEY, root TEXT UNIQUE NOT NULL, generation INTEGER NOT NULL, ready INTEGER NOT NULL, entries INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS pending_refresh(root TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS files(
  id INTEGER PRIMARY KEY, scope INTEGER, path TEXT, depth INTEGER, ext TEXT, kind TEXT,
  size INTEGER, modified INTEGER, created INTEGER, accessed INTEGER, generation INTEGER, UNIQUE(scope,path));
@@ -42,13 +43,38 @@ impl Index {
             [root.to_string_lossy()],|r| Ok(Scope{id:r.get(0)?,generation:r.get(1)?}))
     }
 
-    pub(crate) fn scope(&self, root: &Path) -> Result<Option<Scope>> {
+    // Mark only full refreshes. An interrupted document pass leaves a valid
+    // filename snapshot, so the ready flag alone cannot detect interruption.
+    pub(crate) fn refresh_pending(&self, roots: &[PathBuf], pending: bool) -> Result<()> {
+        let mut s = self.state.lock().unwrap();
+        // A failed metadata batch may still own a write transaction. Keep
+        // earlier commits, but never publish the incomplete batch.
+        if !pending && !s.db.is_autocommit() {
+            s.db.execute_batch("ROLLBACK")?;
+            s.pending = 0;
+            s.pending_bytes = 0;
+        }
+        let tx = s.db.transaction()?;
+        let sql = if pending {
+            "INSERT OR IGNORE INTO pending_refresh(root) VALUES (?)"
+        } else {
+            "DELETE FROM pending_refresh WHERE root=?"
+        };
+        for root in roots {
+            tx.execute(sql, [root.to_string_lossy()])?;
+        }
+        tx.commit()
+    }
+
+    // Only a targeted subtree needs the new generation. Keep the rest of
+    // the root searchable and leave its records untouched.
+    pub(crate) fn begin_changes(&self, root: &Path) -> Result<Option<Scope>> {
         self.state
             .lock()
             .unwrap()
             .db
             .query_row(
-                "SELECT id,generation FROM scopes WHERE root=? AND ready=1",
+                "UPDATE scopes SET generation=generation+1 WHERE root=? AND ready=1 RETURNING id,generation",
                 [root.to_string_lossy()],
                 |r| {
                     Ok(Scope {
@@ -58,6 +84,29 @@ impl Index {
                 },
             )
             .optional()
+    }
+
+    // Range scans use the existing (scope,path) index. A separator boundary
+    // distinguishes Work from Work2, with no special treatment for % or _.
+    pub(crate) fn subtree_page(
+        &self,
+        scope: Scope,
+        dir: &Path,
+        after: &str,
+    ) -> Result<Vec<(String, bool, bool)>> {
+        let dir = dir.to_string_lossy();
+        let sep = std::path::MAIN_SEPARATOR;
+        let lower = format!("{dir}{sep}");
+        let upper = format!("{dir}{}", (sep as u8 + 1) as char);
+        let s = self.state.lock().unwrap();
+        let mut stmt = s.db.prepare_cached(
+            "SELECT path,generation=?,kind='file' FROM files WHERE scope=? AND path>? AND path<? ORDER BY path LIMIT 256",
+        )?;
+        let rows = stmt.query_map(
+            params![scope.generation, scope.id, after.max(&lower), upper],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        rows.collect()
     }
 
     pub(crate) fn record(
@@ -106,7 +155,10 @@ impl Index {
     }
 
     pub(crate) fn remove_record(&self, scope: Scope, path: &Path) -> Result<()> {
-        let s = self.state.lock().unwrap();
+        let mut s = self.state.lock().unwrap();
+        if s.pending == 0 {
+            s.db.execute_batch("BEGIN IMMEDIATE")?;
+        }
         if s.db.execute(
             "DELETE FROM files WHERE scope=? AND path=?",
             params![scope.id, path.to_string_lossy()],
@@ -116,6 +168,10 @@ impl Index {
                 "UPDATE scopes SET entries=entries-1 WHERE id=? AND ready=1",
                 [scope.id],
             )?;
+        }
+        s.pending += 1;
+        if s.pending >= 256 {
+            s.commit()?;
         }
         Ok(())
     }
@@ -158,6 +214,7 @@ impl Index {
     pub(crate) fn forget_root(&self, root: &Path) -> Result<()> {
         let s = self.state.lock().unwrap();
         let root = root.to_string_lossy();
+        s.db.execute("DELETE FROM pending_refresh WHERE root=?", [&root])?;
         s.db.execute("UPDATE scopes SET ready=0 WHERE root=?", [&root])?;
         while s.db.execute("DELETE FROM files WHERE id IN (SELECT id FROM files WHERE scope=(SELECT id FROM scopes WHERE root=?) LIMIT 1024)",[&root])?>0 {}
         s.db.execute("DELETE FROM scopes WHERE root=?", [&root])?;
@@ -290,13 +347,22 @@ impl Plan {
 }
 
 // Fail the whole query before emitting any partial results for mixed scopes.
-pub(crate) fn check_ready(q: &Query) -> std::result::Result<(), String> {
-    let missing =
-        "Local index not ready. Refresh the selected folders in Index & OCR or choose Hybrid.";
+pub(crate) fn check_ready(q: &Query, cancel: &AtomicBool) -> std::result::Result<(), String> {
+    let missing = if q.live_preview {
+        "Local preview needs a ready index. Press Enter for a full search."
+    } else {
+        "Local index not ready. Refresh the selected folders in Index & OCR or choose Hybrid."
+    };
     let path = q.index_file.as_ref().ok_or(missing)?;
+    if !path
+        .try_exists()
+        .map_err(|_| "Cannot access the local index.")?
+    {
+        return Err(missing.into());
+    }
     let check = || -> Result<bool> {
         let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        db.busy_timeout(std::time::Duration::from_millis(150))?;
+        db.busy_timeout(std::time::Duration::from_millis(25))?;
         let mut stmt = db.prepare("SELECT 1 FROM scopes WHERE root=? AND ready=1")?;
         for root in &q.roots {
             if !stmt.exists([root])? {
@@ -305,10 +371,30 @@ pub(crate) fn check_ready(q: &Query) -> std::result::Result<(), String> {
         }
         Ok(true)
     };
-    check()
-        .unwrap_or(false)
-        .then_some(())
-        .ok_or_else(|| missing.into())
+    // A short writer lock or Windows sharing violation is different from a
+    // missing snapshot. Never start a filesystem scan for a local preview.
+    use rusqlite::ErrorCode::{CannotOpen, DatabaseBusy, DatabaseLocked, SystemIoFailure};
+    for attempt in 0..3 {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Search cancelled.".into());
+        }
+        match check() {
+            Ok(true) => return Ok(()),
+            Ok(false) => return Err(missing.into()),
+            Err(e)
+                if matches!(
+                    e.sqlite_error_code(),
+                    Some(DatabaseBusy | DatabaseLocked | CannotOpen | SystemIoFailure)
+                ) =>
+            {
+                if attempt < 2 {
+                    std::thread::sleep(std::time::Duration::from_millis(10 << attempt));
+                }
+            }
+            Err(e) => return Err(format!("Cannot read the local index. {e}")),
+        }
+    }
+    Err("Local index temporarily unavailable. Try the search again.".into())
 }
 
 pub(crate) fn read(

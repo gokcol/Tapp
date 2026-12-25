@@ -147,3 +147,28 @@ fn benchmark_catalog() {
         eprintln!("{field} ({n} results) median {:?}", times[2]);
     }
 }
+
+#[test]
+fn locked_or_unreadable_index_is_distinct_from_a_missing_preview() {
+    let _guard = local::TEST_INDEX.lock().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Work");
+    fs::create_dir(&root).unwrap();
+    let db = temp.path().join(local::FILE);
+    let mut q = setup(&root, &db);
+    q.live_preview = true;
+    let cancel = AtomicBool::new(false);
+    let check = || local::catalog::check_ready(&q, &cancel);
+    assert!(check().unwrap_err().contains("Press Enter"));
+    build_fixture(&db, &[root], q.policy.clone());
+    let writer = rusqlite::Connection::open(&db).unwrap();
+    writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    assert!(check().unwrap_err().contains("temporarily unavailable"));
+    cancel.store(true, Ordering::Relaxed);
+    assert!(check().unwrap_err().contains("cancelled"));
+    cancel.store(false, Ordering::Relaxed);
+    writer.execute_batch("ROLLBACK").unwrap();
+    check().unwrap();
+    writer.execute_batch("DROP TABLE scopes").unwrap();
+    assert!(check().unwrap_err().contains("Cannot read"));
+}

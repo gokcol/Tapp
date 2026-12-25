@@ -191,7 +191,7 @@ fn document_operators_and_preview_limits() {
     let mut q = request(root, "word");
     let rows = collect(q.clone()).0;
     assert_eq!(rows[0]["match_count"], 30);
-    assert_eq!(rows[0]["previews"].as_array().unwrap().len(), 5);
+    assert_eq!(rows[0]["previews"].as_array().unwrap().len(), 1);
     for (op, v, n) in [
         ("words", "art", 0),
         ("words", "C++ alpha", 1),
@@ -704,7 +704,13 @@ fn inspect_multiple_pdf_pages_by_hit_offset() {
         q.rules[0].op = op.into();
         let row = collect(q.clone()).0.remove(0);
         assert!(row.get("page_hits").is_none());
+        assert_eq!(row["match_count"], 7);
+        assert_eq!(row["previews"].as_array().unwrap().len(), 1);
         let file = serde_json::from_value(row).unwrap();
+        let first = match_page(q.clone(), &file, 0, &AtomicBool::new(false)).unwrap();
+        let first = serde_json::to_value(first).unwrap();
+        assert_eq!(first["previews"].as_array().unwrap().len(), 5);
+        assert_eq!(first["page_hits"], serde_json::json!({"1":0,"3":5,"4":6}));
         let batch = match_page(q.clone(), &file, 5, &AtomicBool::new(false)).unwrap();
         let batch = serde_json::to_value(batch).unwrap();
         assert_eq!(batch["page_hits"], serde_json::json!({"1":0,"3":5,"4":6}));

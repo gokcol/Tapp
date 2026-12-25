@@ -50,6 +50,7 @@ impl Matcher {
                         .filter(|_| use_model)
                         .and_then(Path::parent),
                     &q.model,
+                    &q.policy,
                     &matcher.content_rules,
                 )?;
                 matcher.content_rules.push(compiled);

@@ -81,6 +81,9 @@
 .workspace-bar .brand-name { font-size: calc(1rem + 3px); }
 .workspace-bar .brand-subtitle { font-size: calc(1rem - 2px); }
 .workspace-bar .scope-label { margin-right: 4px; }
+.history-arrows { display: flex; flex: none; }
+.history-arrows button.icon-only { padding-inline: 6px; }
+.history-item small { direction: ltr; }
 .workspace-bar .add-root { color: var(--accent-text); }
 .saved-picker { position: relative; }
 .workspace-new, .saved-toggle { padding: 7px 8px; font-size: calc(1rem - .5px); flex: none; }
@@ -92,6 +95,7 @@
 .saved-menu p { color: var(--muted); padding: 5px 9px 10px; font-size: calc(1rem - 1px); white-space: normal; }
 .search-header { container-type: inline-size; }
 @container (max-width: 860px) {
+  .history-arrows ~ .scope-label { display: none; }
   .workspace-bar .brand { padding-right: 10px; margin-right: 3px; }
   .workspace-new .toolbar-label, .search-tools .quick-save .toolbar-label { display: none; }
 }

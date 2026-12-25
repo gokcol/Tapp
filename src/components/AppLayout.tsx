@@ -5,6 +5,7 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { ArrowLeft, BookOpenText, Check, ListFilter, Download, List, PanelRight, Plus, Search, ShieldCheck, X } from 'lucide-react';
 import { Brand, SavedItems, WorkspaceBar } from './WorkspaceBar';
+import { indexHealth, IndexHealth, SearchStatistics, type Metrics } from './PerformanceStatus';
 import { DocumentSettings } from './DocumentSettings';
 import { SearchBar } from './SearchBar';
 import { RuleEditor } from './RuleEditor';
@@ -16,6 +17,7 @@ import { FolderLocations, type FolderControls } from './FolderLocations';
 import { FileActions, FileRow as Row, type MatchPreview } from './ResultActions';
 import { DeleteSavedDialog, EmptyResults, SaveSearchDialog, SearchPhase, type Rule } from './SearchTools';
 import { useSearchDraft } from './useSearchDraft';
+import { emptyHistory, rememberSearch, type HistoryControls, type Visit } from './searchHistory';
 import { CustomFilters, FilterDialog, FilterDialogState } from './CustomFilters';
 import { parseSmart } from '../smartQuery.mjs';
 import { isContentField, searchRules, type CustomFilter } from '../filterRules';
@@ -26,8 +28,9 @@ import { PERFORMANCE_KEY, readPerformance, resourceOptions } from '../performanc
 import { AppearanceDialog } from './AppearanceDialog';
 
 type PendingResults = {
+  visit?: Visit;
   rows: Row[];
-  published: boolean;
+  published: number;
   scanned: number;
   source: string;
   timer?: ReturnType<typeof setTimeout>;
@@ -57,6 +60,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   const [error, setError] = useState('');
   const busy = phase === 'running';
   const [selected, setSelected] = useState<Row | null>(null);
+  const [metrics, setMetrics] = useState<Metrics>();
   const [status, setStatus] = useState('Ready to search');
   const [ready, setReady] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -71,6 +75,8 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
     catch { setStatus('Your changes work for this session, but could not be saved.'); }
   }, []);
   const draft = useSearchDraft(roots, persist, setStatus);
+  const [history, setHistory] = useState(emptyHistory);
+  const [replay, setReplay] = useState<Visit | null>(null);
   function saveAppearance(next: Appearance) {
     setAppearance(next);
     persist(APPEARANCE_KEY, next);
@@ -95,7 +101,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   // results or recopy thousands of excerpts into saved searches.
   const [base, setBase] = useState<{
     view: typeof view; options: typeof jobRefOptions.current; phase: SearchPhase;
-    status: string; text: string; count: number; selected: Row | null;
+    status: string; metrics?: Metrics; text: string; count: number; selected: Row | null;
     related: boolean; similar: boolean;
   } | null>(null);
   const filteredRows = React.useMemo(() => base?.similar ? view.visible.filter(r => r.similar_text) : view.visible,
@@ -110,8 +116,12 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
     setWatching(next);
     persist('tapp-watch-folders', next);
   }
-  const manage = (watch: string[], refresh: string[] = [], forget: string[] = [], options = performance) =>
-    invoke<void>('manage_index', { watch, refresh, forget, ...resourceOptions(options) });
+  const indexRevision = useRef(0);
+  const [restoring, setRestoring] = useState(!!indexFolders.length);
+  const manage = (watch: string[], refresh: string[] = [], forget: string[] = [], options = performance) => {
+    indexRevision.current++;
+    return invoke<void>('manage_index', { watch, refresh, forget, ...resourceOptions(options) });
+  };
   useEffect(() => {
     if (!performance.idle) return;
     let last = 0;
@@ -130,7 +140,17 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
     };
   }, [performance.idle]);
   useEffect(() => {
-    if (watching.length) manage(watching).catch(e => setStatus(String(e)));
+    if (!indexFolders.length) return;
+    let active = true;
+    const revision = indexRevision.current;
+    // A failed status check must not prevent opt-in watches from starting.
+    indexHealth().catch(() => undefined).then(async state => {
+      if (!active || revision !== indexRevision.current) return;
+      const resume = indexFolders.filter(p => !watching.includes(p) && state?.interrupted?.includes(p));
+      if (watching.length || resume.length) await manage(watching, resume);
+    }).catch(e => { if (active) setStatus(String(e)); })
+      .finally(() => { if (active) setRestoring(false); });
+    return () => { active = false; };
   }, []);
   const fingerprint = JSON.stringify(query);
   const dirty = !!lastQuery && lastQuery !== fingerprint;
@@ -154,8 +174,8 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
       batch.timer = undefined;
       if (batch.rows.length) {
         dispatch({ type: 'append', rows: batch.rows });
+        batch.published += batch.rows.length;
         batch.rows = [];
-        batch.published = true;
       }
       if (!finished) setStatus(`${batch.scanned.toLocaleString()} entries checked · ${batch.source}`);
     }
@@ -172,10 +192,13 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
         // Show the first matches immediately. Combine subsequent bursts into
         // one update per interval, including progress-only events.
         if (!batch.published && batch.rows.length) publish(batch);
-        else batch.timer ??= setTimeout(() => publish(batch), PUBLISH_INTERVAL);
+        else batch.timer ??= setTimeout(() => publish(batch), batch.published >= 10_000 ? 200 : PUBLISH_INTERVAL);
       } else if (e.type === 'done') {
         publish(batch, true);
         pending.current = null;
+        const visit = batch.visit;
+        if (visit && !e.cancelled) setHistory(current => rememberSearch(current, visit));
+        setMetrics({ ms: Math.round(e.seconds * 1000), scanned: e.scanned ?? batch.scanned, reused: e.reused ?? 0 });
         setPhase(e.cancelled ? 'stopped' : 'finished');
         setStatus(
           `${e.cancelled ? 'Stopped' : jobRefOptions.current.live ? 'Preview' : 'Finished'} · ${e.count.toLocaleString()} ${e.count === 1 ? 'match' : 'matches'} · ${e.seconds.toFixed(1)}s` +
@@ -219,6 +242,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
 
   function clearResults(relevance = false) {
     discardPending();
+    setMetrics(undefined);
     dispatch({ type: 'clear', relevance });
     setSelected(null);
     setError('');
@@ -320,7 +344,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
         model: performance.model, calculate_folder_sizes: false, mode: local ? 'local' : 'thorough',
         local_index: indexed, ocr_language: ocrLanguage, result_limit: related ? source.result_limit : 50000,
       };
-      setBase({ view, options: jobRefOptions.current, phase, status,
+      setBase({ view, options: jobRefOptions.current, phase, status, metrics,
         text: related?.name ?? refine!.value, count: filteredRows.length, selected, related: !!related, similar: false });
       setDialog(null);
     } else {
@@ -332,7 +356,8 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
     jobRefOptions.current = { ...request, live };
     const id = crypto.randomUUID();
     jobRef.current = id;
-    pending.current = { rows: [], published: false, scanned: 0, source: '' };
+    pending.current = { rows: [], published: 0, scanned: 0, source: '' };
+    if (!live && !secondary) pending.current.visit = replay ?? { recipe: draft.recipe };
     setStatus('Starting search…');
 
     try {
@@ -350,12 +375,20 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   };
 
   const startSearch = () => runSearch(false);
+  // Run after the selected folders and editable criteria are restored together.
+  // This also applies the current index, OCR and resource preferences.
+  React.useLayoutEffect(() => {
+    if (!replay) return;
+    setReplay(null);
+    void startSearch();
+  }, [replay]);
   function restoreResults() {
     if (!base || busy) return;
     jobRefOptions.current = base.options;
     dispatch({ type: 'restore', view: base.view });
     setPhase(base.phase);
     setStatus(base.status);
+    setMetrics(base.metrics);
     setSelected(base.selected);
     setError('');
     setBase(null);
@@ -464,6 +497,23 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   };
   const shortcut = /Mac/.test(navigator.platform) ? '⌘ F' : 'Ctrl F';
 
+  const atSearch = phase === 'finished' && !dirty && !jobRefOptions.current.live;
+  const visitAt = (position: number) => history.trail[position] ? { recipe: history.trail[position], position } : undefined;
+  const navigation: HistoryControls = {
+    recent: history.recent,
+    back: visitAt(atSearch ? history.cursor - 1 : history.cursor),
+    forward: visitAt(history.cursor + 1),
+    disabled: busy || !!base || !ready,
+    clear: () => setHistory(emptyHistory),
+    rerun: visit => {
+      clearTimeout(liveTimer.current);
+      typed.current = null;
+      selectFolders(visit.recipe.roots);
+      draft.restoreRecipe(visit.recipe);
+      setReplay(visit);
+    },
+  };
+
   const controls: FolderControls = {
     roots, favorites, recent, onChoose: chooseLocation, onAdd: addLocation, onAddFavorite: addFavorite,
     onSelect: selectFolders, onFavorite: toggleFavorite,
@@ -495,7 +545,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
       <main>
         <SearchBar
           onDocuments={() => setDialog('documents')} indexed={indexed} ocr={!!ocrLanguage}
-          workspace={<WorkspaceBar sidebar={sidebar} controls={controls} library={library} busy={busy} onNew={newSearch}
+          workspace={<WorkspaceBar sidebar={sidebar} controls={controls} library={library} navigation={navigation} busy={busy} onNew={newSearch}
             onSave={() => { if (checkCriteria()) setDialog('search'); }}
             onAppearance={() => setDialog({ type: 'appearance', value: appearance, sidebar: showSidebar })} />}
           text={draft.text} setText={editQuery} inputRef={inputRef} onFocusResults={focusResults}
@@ -580,8 +630,10 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
             folderSizes={jobRefOptions.current.calculate_folder_sizes} />}
         </div>
 
+        {performance.statistics && metrics && <SearchStatistics metrics={metrics} />}
         <footer role="status">
           <span title={status}>{status}</span>
+          {indexed && !restoring && dialog !== 'documents' && <IndexHealth roots={roots} onOpen={() => setDialog('documents')} />}
           <span className="key-hint">{busy ? 'Stop' : 'Focus search'}<kbd>{busy ? 'Esc' : shortcut}</kbd></span>
         </footer>
       </main>

@@ -9,6 +9,7 @@ pub struct Policy {
     pub cache_mib: u32,
     pub storage_mib: u32,
     pub idle: bool,
+    pub continuous: bool,
     pub folders: String,
     pub patterns: String,
 }
@@ -20,6 +21,7 @@ impl Default for Policy {
             cache_mib: 4,
             storage_mib: 512,
             idle: false,
+            continuous: false,
             folders: String::new(),
             patterns: String::new(),
         }

@@ -458,20 +458,34 @@ impl Index {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn stats(path: &Path) -> (u64, u64, u64, Vec<String>) {
+    let (documents, bytes, entries, ready, _) = refresh_stats(path);
+    (documents, bytes, entries, ready)
+}
+
+#[cfg(test)]
+pub(crate) fn refresh_stats(path: &Path) -> (u64, u64, u64, Vec<String>, Vec<String>) {
+    read_progress(path, false)
+}
+
+pub(crate) fn read_progress(path: &Path, brief: bool) -> (u64, u64, u64, Vec<String>, Vec<String>) {
     let Ok(meta) = path.symlink_metadata() else {
-        return (0, 0, 0, Vec::new());
+        return Default::default();
     };
     if !meta.is_file() {
-        return (0, 0, 0, Vec::new());
+        return Default::default();
     }
-    let (documents, entries, ready) =
+    let (documents, entries, ready, interrupted) =
         Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .and_then(|db| {
                 db.busy_timeout(Duration::from_millis(50))?;
-                let docs = db
-                    .query_row("SELECT count(*) FROM documents", [], |r| r.get::<_, i64>(0))?
-                    as u64;
+                let docs = if brief {
+                    0
+                } else {
+                    db.query_row("SELECT count(*) FROM documents", [], |r| r.get::<_, i64>(0))?
+                        as u64
+                };
                 let mut ready = Vec::new();
                 let mut entries = 0u64;
                 if let Ok(mut stmt) = db.prepare("SELECT root,entries FROM scopes WHERE ready=1") {
@@ -483,10 +497,21 @@ pub(crate) fn stats(path: &Path) -> (u64, u64, u64, Vec<String>) {
                         entries += n as u64;
                     }
                 }
-                Ok((docs, entries, ready))
+                // Older indexes have no refresh marker. Only their incomplete
+                // filename snapshots can be identified during the upgrade.
+                let pending = db
+                    .prepare("SELECT root FROM pending_refresh")
+                    .or_else(|_| db.prepare("SELECT root FROM scopes WHERE ready=0"));
+                let mut interrupted = Vec::new();
+                if let Ok(mut stmt) = pending {
+                    for root in stmt.query_map([], |r| r.get(0))? {
+                        interrupted.push(root?);
+                    }
+                }
+                Ok((docs, entries, ready, interrupted))
             })
             .unwrap_or_default();
-    (documents, meta.len(), entries, ready)
+    (documents, meta.len(), entries, ready, interrupted)
 }
 
 impl Index {

@@ -1,6 +1,6 @@
 # Tapp Find privacy policy
 
-Effective date: 12 December 2026
+Effective date: 25 December 2026
 
 Tapp Find (formerly MyFind and Calico Sleuth) is a local file-search application developed by Orhan Gökçöl.
 
@@ -15,6 +15,10 @@ Smart search, meaning search and document comparisons run locally. Finding relat
 Document searches and indexing can include supported ZIP member names and text, email headers and message bodies. ZIP members are read in memory. Email attachments, remote images and linked pages are skipped. Searching within results rechecks only visible paths. The app temporarily keeps the previous result list in memory for Back and may reread a selected document to show additional passages.
 
 The local index is off by default. If you enable it under **Index & OCR**, the app remembers selected folders and stores paths, file information, extracted text (including recognized text), match locations and passage vectors in an unencrypted SQLite database in its local application data directory. Applying **Local index** builds a snapshot of visible filenames, metadata and supported document text. Hybrid and Thorough searches can update cached text as they read changed files. Live previews are optional and search the local snapshot. If you enable automatic updates, Tapp Find refreshes those folders at startup and tracks file changes while the app runs. The idle option uses timestamps of keyboard, pointer and scroll activity inside Tapp Find. It does not monitor other apps or log keystrokes. Pausing automatic updates for a folder stops watching it. Removing a folder from the index deletes its cached entries. Turning indexing off or deleting an original file can leave previously indexed text on disk. Use **Clear entire index** and confirm to delete the local index and reset the folder choices. This leaves your original files and operating system indexes unchanged.
+
+When a full index refresh starts, Tapp Find records the folder path in the local database so it can retry interrupted work at the next launch. This includes manual refreshes for folders that still have indexing enabled. During background indexing, the app checks system memory pressure to decide when to pause. If you enable **Show search statistics**, it also checks the native app process's memory use at search completion. These readings stay on your device.
+
+**Recent searches** keeps up to 10 distinct completed searches in memory for the current session. This includes folders, query text, rules, language, mode and search options. The history excludes results, excerpts, live previews, searches within results and related-document searches. Choose **Saved searches → Recent searches → Clear** or quit the app to remove the history. Clearing history leaves the current search, saved searches and recent folders intact.
 
 Saved searches and filters can include the text you entered. They do not store document excerpts.
 

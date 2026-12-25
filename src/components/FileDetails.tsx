@@ -28,8 +28,13 @@ function Metadata({ file }: { file: FileRow }) {
   </dl>;
 }
 
-function Excerpts({ file, loadMatches, onCopy }: Pick<Props, 'file' | 'loadMatches'> & {
+// Match the size returned by Rust's match_page. A search row only contains
+// the first excerpt and does not determine the inspector's page boundaries.
+const MATCH_PAGE_SIZE = 5;
+
+function Excerpts({ file, loadMatches, onCopy, active }: Pick<Props, 'file' | 'loadMatches'> & {
   onCopy: FileActions['onCopy'];
+  active: boolean;
 }) {
   const initial = file.previews!;
   const total = file.match_count ?? initial.length;
@@ -38,22 +43,36 @@ function Excerpts({ file, loadMatches, onCopy }: Pick<Props, 'file' | 'loadMatch
   const [error, setError] = React.useState('');
   const { start, previews, index } = page;
   const position = start + index;
+  const firstPageSize = Math.min(total, MATCH_PAGE_SIZE);
   const [destinations, setDestinations] = React.useState<Record<string, number>>();
   const unit = file.extension.toLowerCase() === 'pdf' ? 'Page' :
     /^(pptx?|ppsx?|odp)$/i.test(file.extension) ? 'Slide' : file.extension.toLowerCase() === 'epub' ? 'Chapter' : '';
-  // Only one additional batch is kept for the inspected document. Clicking
-  // through a large report does not inflate the other rows in the list.
-  async function jump(next: number, loadPages = false) {
+  // A quick sweep through results shouldn't open each file. If the main search
+  // is still busy, loadMatches becomes available when it finishes.
+  const expand = active && loadMatches && !loading && !error && start === 0 && previews.length < firstPageSize;
+  React.useEffect(() => {
+    if (!expand) return;
+    const timer = setTimeout(() => void jump(position, true), 100);
+    return () => clearTimeout(timer);
+  }, [expand, position, loadMatches]);
+
+  // Only retain the inspected page. Selecting a new file remounts this panel,
+  // so late responses can never replace the new selection's excerpts.
+  async function jump(next: number, reload = false) {
     if (loading || next < 0 || next >= total) return;
     setError('');
-    if (!loadPages && next < initial.length) return setPage({ start: 0, previews: initial, index: next });
-    if (!loadPages && next >= start && next < start + previews.length) return setPage({ ...page, index: next - start });
+    if (!reload && next >= start && next < start + previews.length) return setPage({ ...page, index: next - start });
+    if (!reload && initial.length === firstPageSize && next < firstPageSize) {
+      return setPage({ start: 0, previews: initial, index: next });
+    }
     if (!loadMatches) return;
     setLoading(true);
-    const offset = Math.floor(next / initial.length) * initial.length;
+    const offset = Math.floor(next / MATCH_PAGE_SIZE) * MATCH_PAGE_SIZE;
     try {
       const batch = await loadMatches(file, offset);
-      if (batch.match_count !== total || !batch.previews[next - offset]) throw Error('Matches changed. Run the search again.');
+      if (batch.match_count !== total || batch.previews.length !== Math.min(total - offset, MATCH_PAGE_SIZE)) {
+        throw Error('Matches changed. Run the search again.');
+      }
       setDestinations(batch.page_hits ?? {});
       setPage({ start: offset, previews: batch.previews, index: next - offset });
     } catch (e) { setError(String(e)); }
@@ -61,7 +80,7 @@ function Excerpts({ file, loadMatches, onCopy }: Pick<Props, 'file' | 'loadMatch
   }
   const { before, hit, after, location } = previews[index];
   return (
-    <div className="match-preview">
+    <div className="match-preview" aria-busy={loading}>
       <div className="match-navigation">
         <span className="preview-location">{location}</span>
         {total > 1 && <div className="match-stepper">
@@ -80,14 +99,14 @@ function Excerpts({ file, loadMatches, onCopy }: Pick<Props, 'file' | 'loadMatch
           <span dir="auto">{Array.from(p.before).slice(-16).join('')}<mark>{p.hit}</mark>{p.after}</span>
         </button>)}
       </div>}
-      {total > initial.length && <div className="match-pages">
-        <button disabled={!start || loading || !loadMatches} onClick={() => jump(start - initial.length)}
+      {total > MATCH_PAGE_SIZE && <div className="match-pages">
+        <button disabled={!start || loading || !loadMatches} onClick={() => jump(start - MATCH_PAGE_SIZE)}
           aria-label="Previous page of matches"><ChevronLeft />Previous</button>
-        <span>{loading ? 'Loading…' : (start + 1) + '–' + (start + previews.length)}</span>
-        <button disabled={start + previews.length >= total || loading || !loadMatches}
-          onClick={() => jump(start + previews.length)} aria-label="Next page of matches">Next<ChevronRight /></button>
+        <span>{loading ? 'Loading…' : previews.length === 1 ? start + 1 : (start + 1) + '–' + (start + previews.length)}</span>
+        <button disabled={start + MATCH_PAGE_SIZE >= total || loading || !loadMatches}
+          onClick={() => jump(start + MATCH_PAGE_SIZE)} aria-label="Next page of matches">Next<ChevronRight /></button>
       </div>}
-      {unit && total > initial.length && (!destinations ?
+      {unit && total > MATCH_PAGE_SIZE && (!destinations ?
         <button className="load-locations" disabled={loading || !loadMatches}
           onClick={() => jump(position, true)}>Show matching {unit.toLowerCase()}s</button> :
         Object.keys(destinations).length === 1 ?
@@ -157,7 +176,7 @@ function Inspector({ file, onRelated, loadMatches, onClose, actions, folderSizes
         </div>
       </div>
       {hasPreviews && <div id={`${id}-panel-0`} role="tabpanel" aria-labelledby={`${id}-tab-0`} hidden={!showMatches} tabIndex={0}>
-        <Excerpts file={file} loadMatches={loadMatches} onCopy={actions.onCopy} />
+        <Excerpts active={showMatches} file={file} loadMatches={loadMatches} onCopy={actions.onCopy} />
       </div>}
       <ResultActions file={file} actions={actions} group="primary" />
       {onRelated && file.kind === 'file' && /^(txt|md|markdown|csv|tsv|docx?|pdf|odt|ods|odp|xlsx?|xlsm|pptx?|ppsx?|html?|xml|msg|epub|eml|rtf|json|log|rst)$/i.test(file.extension) &&

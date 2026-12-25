@@ -163,7 +163,7 @@ pub(crate) fn prepare(q: &Query, cancel: &AtomicBool) -> Result<Matcher, String>
         return Err("Local mode requires indexed folders and visible files. Choose Hybrid for broader coverage.".into());
     }
     if q.mode == "local" {
-        crate::matcher::content::local::catalog::check_ready(q)?;
+        crate::matcher::content::local::catalog::check_ready(q, cancel)?;
     }
     let mut matcher = Matcher::compile(q)?;
     if let Some(seed) = &q.related {
@@ -927,6 +927,7 @@ mod tests {
     mod advanced;
     mod catalog;
     mod documents;
+    mod preview_benchmark;
     use super::*;
     pub(super) fn query(root: String) -> Query {
         Query {

@@ -1,10 +1,8 @@
-# Tapp Find 2.0.1
+# Tapp Find 2.1.0
 
 **File & Content Search**
 
-[Version 2.0.1](docs/release-2.0.1.md) improves Smart Search for dates and file sizes, keeps dialog controls within reach and protects per-folder indexing preferences.
-
-[Version 2.0.0](docs/release-2.0.0.md) adds **Explore**. Ask questions about selected files, read summaries with citations, compare versions and spot duplicate files. All four tools work offline without an extra model download.
+[Version 2.1.0](docs/release-2.1.0.md) adds recent searches, performance presets and index status in the workspace. Content results carry a single initial excerpt, and background indexing can pick up after an interruption.
 
 A local desktop file finder for macOS, Windows, and Linux. Built with Rust, Tauri 2, React, and TypeScript.
 
@@ -32,6 +30,8 @@ Editing a rule inferred from the search text moves the criteria into explicit fi
 
 **Saved searches → Save search** stores the folders, query, rules, language, mode and search options locally, even before the first run. Select a saved search to review or refine it, then press **Enter**. Searches saved in 1.0 still open with their original rules.
 
+**Saved searches → Recent searches** keeps up to 10 distinct completed searches until you quit. Choose one or use the **Previous search** and **Next search** arrows to rerun it. Relative dates update, and results reflect the current files or local snapshot. **Clear** removes this history and leaves your saved searches and recent folders intact. For an instant return after **Search within results**, use **Back to results**.
+
 ### Explore selected files
 
 Run a search, select a file and choose **Explore** in the results toolbar. A book icon opens the same tool in compact layouts. The list contains files from your current visible results. You can filter the list by name or path, tick additional files and switch tools without losing your selection. A filter in Explore only changes which choices you see. Check the selected count before starting.
@@ -53,7 +53,9 @@ Ask uses the words in your question and common question forms in English, German
 
 1. Pick a folder. Open the **Name** menu in the search box and choose **Content** or **Name + Content**.
 2. Type a phrase such as `annual budget` without surrounding quotes. Content scopes treat words like "PDF" and "last month" as text. Spaces in a phrase can match tabs and line breaks. Use **Add filter** to constrain the extension or modification date.
-3. Press **Enter**. Select a result and open **Matches** to browse highlighted passages. Use the arrows for individual matches or move five at a time with **Previous** and **Next**. In long documents, use **Show matching pages** to jump directly to the first match on a PDF page. Slides and chapters have corresponding controls. Copy an excerpt or switch to **Details** for file information. Compact rows keep excerpts in the inspector. **Filter results** narrows names and paths only.
+3. Press **Enter**. Each matching document starts with at most one highlighted excerpt. After the search finishes, select a result and open **Matches** to load passages for that file in groups of five. Use the arrows for individual matches or **Previous** and **Next** for groups.
+
+In long documents, use **Show matching pages** to jump to the first match on a PDF page. Slides and chapters have corresponding controls. Copy an excerpt or switch to **Details** for file information. Compact rows keep excerpts in the inspector. **Filter results** narrows names and paths only.
 
 **Name + Content** accepts a matching filename immediately. Choose **Content** to require a text match and see the excerpt. Under **Rules**, add **Text content** to combine phrases, fragments, whole words, comma-separated alternatives, exclusions or regular expressions with metadata. For example, use **Match all**, **Extension** is `pdf`, **Text content** contains phrase `annual budget` and **Text content** excludes `draft`. Use **Save as filter** to reuse the combination elsewhere.
 
@@ -129,13 +131,33 @@ Open **Index & OCR** below the query field. Indexing, automatic updates, live pr
 1. Choose one or more folders. Enable **Local index** and select **Apply** to build a searchable snapshot. Open **Index & OCR** to see counts, database size and progress. If you used manual indexing before 1.7, click the refresh button beside each existing folder once to add filenames and metadata.
 2. When each folder shows **Ready**, its filename and metadata snapshot is available. Document indexing may still be running. Choose **Local** from the search mode menu. All selected folders need a completed snapshot. Local checks matching paths and verifies file identity and permissions before reusing text. It skips missing or changed documents until they are refreshed. Use **Hybrid** for a fresh scan. Hybrid and Thorough can update cached text for opted-in folders as they search.
 3. Optionally enable **Search as you type** and choose a delay of 200, 400 or 800 ms. Three or more characters trigger a Local preview of up to 100 matches. Editing the query cancels the previous preview. **Enter** runs the full search in your selected mode. Hidden items, package contents, trash and folder totals require a manual search.
-4. Enable **Update automatically** to refresh at launch and track file changes while Tapp Find is open. The background worker skips hidden items, package contents, trash, symlinks and OCR. For OCR, run a normal content scan in the chosen language before using cached results.
+4. Enable **Update automatically** to refresh at launch and track changes while Tapp Find is open. Changes inside a folder usually update just the affected files or subfolders. Missed or ambiguous notifications can trigger a full refresh. Background indexing skips hidden items, package contents, trash, symlinks and OCR. For OCR, run a normal content scan in the chosen language before using cached results.
+
+When all selected folders have indexing enabled, the footer shows **Index ready**, **Index updating**, **Index paused**, **Index waiting** or **Check index**. Click the status to open **Index & OCR** for folder details. If a preview needs a ready index, choose **Hybrid** and press **Enter** for a fresh scan. If the index is temporarily busy, retry in a moment.
+
+If you quit during a full refresh, Tapp Find retries unfinished folders at the next launch, including manually indexed folders that still have indexing enabled. It rechecks the files and reuses unchanged document text. You can leave automatic updates off.
+
+**Performance**
+
+In **Index & OCR**, choose a preset and click **Apply**. Start with **Balanced**. Use **Eco** when other apps need memory or **Performance** when you want indexing to continue during searches.
+
+| Preset | Document readers | Cache per connection | Background indexing | Live delay if enabled |
+| --- | ---: | ---: | --- | ---: |
+| **Eco** | 1 | 2 MiB | Waits for five seconds of inactivity in Tapp Find and for foreground work to finish | 800 ms |
+| **Balanced** | 2 | 4 MiB | Yields to searches, match previews and Explore | 400 ms |
+| **Performance** | 4 | 8 MiB | Can run alongside foreground work | 200 ms |
+
+Changing presets preserves your storage budget and exclusions. Live delays apply only if **Search as you type** is already enabled. All three presets pause background indexing when the system reports high memory pressure and resume when it eases. The cache setting is a target per database connection. Total app memory also depends on document sizes, results and the interface.
+
+For optional offline models, Eco reads vectors as needed, saving about 8 MiB. Balanced releases the model when a search finishes. Performance can keep one model available for up to 30 seconds after its last use. Memory pressure ends that reuse early.
+
+Enable **Show search statistics**, click **Apply** and run a search to see elapsed time, entries checked and cached documents reused. Where available, **native memory** shows the resident memory of the native process when the search finishes. It excludes separate webview processes and can miss earlier peaks.
 
 **Managing the index**
 
-- Version 1.8 builds filenames and metadata before adding text. It reserves up to 4 MiB for filename changes. When the text budget fills, **Local** keeps searching the catalog and available text. Use **Hybrid** for complete document coverage within the supported limits. If an older unfinished index has too little room for filenames, use **Rebuild** after confirming that you want to discard that folder's cached data, narrow the scope, or increase storage.
+- Tapp Find indexes filenames and metadata before adding text and reserves up to 4 MiB for filename changes. When the text budget fills, **Local** keeps searching the catalog and available text. Use **Hybrid** for complete document coverage within the supported limits. If an older unfinished index has too little room for filenames, use **Rebuild** after confirming that you want to discard that folder's cached data, narrow the scope, or increase storage.
 - **Pause indexing** suspends background work until you resume. **Pause** beside a folder turns off automatic updates for that folder. Click refresh to catch up after manual changes or a disconnected drive. **Rebuild** discards the folder's index and starts over after confirmation.
-- **Performance & exclusions** applies across indexed folders. One background worker can wait for five seconds without typing, clicking or scrolling in Tapp Find. Choose 1, 2 or 4 simultaneous document readers for searches, a 2–16 MiB SQLite cache target per connection and a 128–4,096 MiB database budget. Defaults are 2 readers, 4 MiB per connection and 512 MiB. These settings do not cap the memory of the entire app. Lowering the storage budget limits growth. Clearing the database reclaims space.
+- **Performance & exclusions** applies across indexed folders. Adjust the reader count, choose when indexing pauses, set the cache to 2–16 MiB or choose a 128–4,096 MiB database budget. The default budget is 512 MiB. Lowering the budget limits growth. Clearing the database reclaims space.
 - Exclude folder names such as `build, node_modules` and file patterns such as `*.tmp, draft-?.pdf`. Matching ignores case. `*` matches any sequence and `?` matches one character. Applying new exclusions refreshes enabled folders. Hybrid and Thorough can still find excluded files.
 - The database stores unencrypted paths, file metadata, document text, match locations and passage vectors locally. Turning off indexing retains existing data. Remove a folder with the trash button and confirm, or use **Clear entire index** to delete the database and reset indexing for every folder. A parent folder that is still being indexed can add those documents again. Extracted text over 4 MiB can be searched directly but is omitted from the cache.
 

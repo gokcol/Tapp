@@ -1,15 +1,19 @@
 //! Offline Model2Vec data packs. Both share the vocabulary, dimensions and
 //! cache budget. Only the on-disk representation of each token vector differs.
+use super::super::local::{policy::Policy, stamp};
+use crate::resources::Pressure;
 use sha2::{Digest, Sha256};
+#[cfg(not(unix))]
+use std::io::SeekFrom;
 #[cfg(unix)]
 use std::os::unix::fs::FileExt;
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Error, Read, Seek, Write},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
-#[cfg(not(unix))]
-use std::{io::SeekFrom, sync::Mutex};
 use tauri::Manager;
 use unicode_normalization::UnicodeNormalization;
 
@@ -178,22 +182,157 @@ pub(super) struct Model {
     file: Mutex<File>,
 }
 
+const KEEP_WARM: Duration = Duration::from_secs(30);
+
+struct WarmModel {
+    path: PathBuf,
+    stamp: String,
+    expires: Instant,
+    model: Arc<Model>,
+}
+
+// Share only the vocabulary and frequent vectors, never document or query
+// text. A stale or superseded load cannot repopulate the single spare slot.
+struct ModelCache {
+    warm: Option<WarmModel>,
+    generation: u64,
+    watching: bool,
+}
+
+static CACHE_SLOT: Mutex<ModelCache> = Mutex::new(ModelCache {
+    warm: None,
+    generation: 0,
+    watching: false,
+});
+
+fn retain_model(policy: &Policy) -> bool {
+    policy.continuous && policy.workers == 4 && policy.cache_mib >= 8
+}
+
+impl ModelCache {
+    fn lookup(
+        &mut self,
+        path: &Path,
+        key: &str,
+        format: Format,
+        now: Instant,
+    ) -> Option<Arc<Model>> {
+        let warm = self.warm.as_mut()?;
+        if warm.expires <= now
+            || warm.path != path
+            || warm.stamp != key
+            || warm.model.format != format
+        {
+            return None;
+        }
+        warm.expires = now + KEEP_WARM;
+        Some(warm.model.clone())
+    }
+
+    fn remember(generation: u64, warm: WarmModel) {
+        let mut cache = CACHE_SLOT.lock().unwrap();
+        if cache.generation != generation {
+            return;
+        }
+        cache.warm = Some(warm);
+        if cache.watching {
+            return;
+        }
+        cache.watching = true;
+        drop(cache);
+        // One short-lived watcher, even if the selected pack changes often.
+        if std::thread::Builder::new()
+            .name("model-expiry".into())
+            .spawn(Self::watch)
+            .is_err()
+        {
+            let mut cache = CACHE_SLOT.lock().unwrap();
+            cache.watching = false;
+            let old = cache.warm.take();
+            drop(cache);
+            drop(old);
+        }
+    }
+
+    fn watch() {
+        let pressure = Pressure::default();
+        loop {
+            let high = pressure.high();
+            let mut cache = CACHE_SLOT.lock().unwrap();
+            if let Some(wait) = cache.wait_time(Instant::now(), high) {
+                drop(cache);
+                std::thread::sleep(wait);
+            } else {
+                cache.watching = false;
+                let old = cache.warm.take();
+                drop(cache);
+                drop(old);
+                return;
+            }
+        }
+    }
+
+    fn wait_time(&self, now: Instant, high: bool) -> Option<Duration> {
+        let wait = self.warm.as_ref()?.expires.checked_duration_since(now)?;
+        (!high && !wait.is_zero()).then_some(wait.min(Duration::from_secs(2)))
+    }
+}
+
 impl Model {
-    pub(super) fn load(path: &Path) -> Result<Self, String> {
+    pub(super) fn load(path: &Path, policy: &Policy) -> Result<Arc<Self>, String> {
         let (mut file, format) = Format::open(path).map_err(|_| {
             "Install the selected multilingual pack under Index & OCR to search by meaning."
         })?;
-        let mut table = vec![0; START + CACHE];
+        // Revalidate the open handle, including identity, length and mtime.
+        // Reads and the final close of an evicted handle stay outside the lock.
+        let keep = retain_model(policy) && !Pressure::default().high();
+        let key = if keep {
+            file.metadata().ok().and_then(|meta| stamp(&meta, ""))
+        } else {
+            None
+        };
+        let mut cache = CACHE_SLOT.lock().unwrap();
+        if let Some(hit) = key
+            .as_ref()
+            .and_then(|key| cache.lookup(path, key, format, Instant::now()))
+        {
+            return Ok(hit);
+        }
+        cache.generation = cache.generation.wrapping_add(1);
+        let generation = cache.generation;
+        let old = cache.warm.take();
+        drop(cache);
+        drop(old);
+
+        // Eco streams every vector through the existing positional reader.
+        let bytes = if policy.cache_mib <= 2 {
+            START
+        } else {
+            START + CACHE
+        };
+        let mut table = vec![0; bytes];
         file.read_exact(&mut table)
             .map_err(|_| "The local model pack is incomplete.")?;
-        Ok(Self {
+        let model = Arc::new(Self {
             format,
             table,
             #[cfg(unix)]
             file,
             #[cfg(not(unix))]
             file: Mutex::new(file),
-        })
+        });
+        if let Some(stamp) = key {
+            ModelCache::remember(
+                generation,
+                WarmModel {
+                    path: path.to_owned(),
+                    stamp,
+                    expires: Instant::now() + KEEP_WARM,
+                    model: model.clone(),
+                },
+            );
+        }
+        Ok(model)
     }
 
     // Rare tokens share a file across document readers. Positional reads
@@ -326,6 +465,69 @@ mod tests {
     use super::*;
 
     #[test]
+    fn model_retention_requires_explicit_performance_settings() {
+        let mut policy = Policy::default();
+        assert!(!retain_model(&policy));
+        policy.workers = 4;
+        policy.cache_mib = 8;
+        assert!(!retain_model(&policy));
+        policy.continuous = true;
+        assert!(retain_model(&policy));
+        policy.workers = 2;
+        assert!(!retain_model(&policy));
+        policy.workers = 4;
+        policy.cache_mib = 4;
+        assert!(!retain_model(&policy));
+    }
+
+    #[test]
+    fn retained_model_checks_identity_and_expires_on_pressure_or_timeout() {
+        let start = Instant::now();
+        let path = Path::new(NAME);
+        let format = Format::Compact;
+        let file = tempfile::tempfile().unwrap();
+        let model = Arc::new(Model {
+            format,
+            table: Vec::new(),
+            #[cfg(unix)]
+            file,
+            #[cfg(not(unix))]
+            file: Mutex::new(file),
+        });
+        let mut cache = ModelCache {
+            warm: Some(WarmModel {
+                path: path.to_owned(),
+                stamp: "original".into(),
+                expires: start + KEEP_WARM,
+                model: model.clone(),
+            }),
+            generation: 1,
+            watching: true,
+        };
+        assert!(cache
+            .lookup(Path::new("other"), "original", format, start)
+            .is_none());
+        assert!(cache.lookup(path, "changed", format, start).is_none());
+        assert!(cache
+            .lookup(path, "original", Format::Precision, start)
+            .is_none());
+        let next = start + Duration::from_secs(15);
+        assert!(Arc::ptr_eq(
+            &model,
+            &cache.lookup(path, "original", format, next).unwrap()
+        ));
+        assert_eq!(cache.wait_time(next, true), None);
+        assert_eq!(
+            cache.wait_time(start + KEEP_WARM, false),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(cache.wait_time(next + KEEP_WARM, false), None);
+        assert!(cache
+            .lookup(path, "original", format, next + KEEP_WARM)
+            .is_none());
+    }
+
+    #[test]
     fn wrong_format_or_length_is_never_installed() {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("untrusted.tappmodel");
@@ -354,6 +556,36 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires both packs and an isolated cache (--test-threads=1)"]
+    fn performance_reuses_only_one_pack_and_balanced_releases_it() {
+        let performance = Policy {
+            cache_mib: 8,
+            workers: 4,
+            continuous: true,
+            ..Policy::default()
+        };
+        let mut previous = std::sync::Weak::new();
+        for key in ["TAPP_MODEL", "TAPP_PRECISION_MODEL"] {
+            let path = PathBuf::from(std::env::var_os(key).unwrap());
+            let start = Instant::now();
+            let model = Model::load(&path, &performance).unwrap();
+            let initial = start.elapsed();
+            assert!(previous.upgrade().is_none());
+            previous = Arc::downgrade(&model);
+            drop(model);
+            let start = Instant::now();
+            let again = Model::load(&path, &performance).unwrap();
+            eprintln!("{key} initial {initial:?}, repeat {:?}", start.elapsed());
+            if !Pressure::default().high() {
+                assert!(Arc::ptr_eq(&again, &previous.upgrade().unwrap()));
+            }
+        }
+        let path = PathBuf::from(std::env::var_os("TAPP_PRECISION_MODEL").unwrap());
+        let _balanced = Model::load(&path, &Policy::default()).unwrap();
+        assert!(previous.upgrade().is_none());
+    }
+
+    #[test]
     #[ignore = "requires TAPP_PRECISION_MODEL and TAPP_MODEL"]
     fn precision_and_compact_coexist() {
         use super::super::Meaning;
@@ -361,7 +593,16 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let topic = "information security audit";
-        let query = |choice| Meaning::topic(Some(dir.path()), topic, None, false, choice);
+        let query = |choice| {
+            Meaning::topic(
+                Some(dir.path()),
+                topic,
+                None,
+                false,
+                choice,
+                &Policy::default(),
+            )
+        };
         let mut vectors = Vec::new();
         for (key, format) in [
             ("TAPP_PRECISION_MODEL", Format::Precision),
@@ -370,11 +611,28 @@ mod tests {
             let src = PathBuf::from(std::env::var_os(key).unwrap());
             assert_eq!(install_pack(&src, dir.path()).unwrap(), format);
             assert!(format.installed(dir.path()));
-            let m = Model::load(&dir.path().join(format.filename())).unwrap();
+            let path = dir.path().join(format.filename());
+            let m = Model::load(&path, &Policy::default()).unwrap();
             assert_eq!(m.format, format);
             assert_eq!(m.table.len(), START + CACHE);
+            assert_eq!(Arc::strong_count(&m), 1);
             let embedding = m.embed("Güvenlik denetimi — Reisebericht").unwrap();
             assert!(embedding.iter().all(|v| v.is_finite()));
+            let eco = Model::load(
+                &path,
+                &Policy {
+                    cache_mib: 2,
+                    ..Policy::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(eco.table.len(), START);
+            assert_eq!(Arc::strong_count(&eco), 1);
+            assert_eq!(
+                eco.embed("Güvenlik denetimi — Reisebericht").unwrap(),
+                embedding
+            );
+            drop(eco);
             vectors.push(embedding);
             let mut tail = [0.; D];
             m.add((COUNT - 1) as u32, &mut tail);

@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { Database, ScanText, Trash2, RefreshCw, Brain, Folder, Check } from 'lucide-react';
 import { SearchDialog } from './SearchTools';
-import { limits, type PerformanceSettings } from '../performance';
+import { applyPreset, currentPreset, limits, presetNames, type PerformanceSettings } from '../performance';
 import { fileSize } from './ResultActions';
 
 type Tools = { languages: string[]; pdf: boolean };
@@ -31,6 +31,7 @@ export function DocumentSettings({ roots, indexed, folders, watching, language, 
   onClear: () => void; onClose: () => void;
 }) {
   const [options, setOptions] = useState(settings);
+  const preset = currentPreset(options);
   const [indexChange, setIndex] = useState<boolean>();
   const [autoChange, setAuto] = useState<boolean>();
   const index = indexChange ?? indexed;
@@ -134,6 +135,18 @@ export function DocumentSettings({ roots, indexed, folders, watching, language, 
           <p>{index && auto ? 'Build a local snapshot and track file changes while the app is open. Background indexing skips OCR, hidden items, packages, links and trash.' :
             'Index visible filenames and metadata first, then supported document text. Choose Local for indexed results or Hybrid for a fresh scan.'}</p>
           <p>Paths, text and search vectors are stored unencrypted on this device. Switching off indexing keeps existing data.</p>
+          <div className="resource-presets" role="group" aria-label="Performance preset">
+            {presetNames.map(name => <button key={name} type="button" aria-pressed={preset === name}
+              onClick={() => setOptions(applyPreset(options, name))}>{name}</button>)}
+          </div>
+          <p>{preset === 'Eco' ? 'Index when idle and use less memory.' :
+            preset === 'Balanced' ? 'Pause indexing during searches to keep the app responsive.' :
+            preset === 'Performance' ? 'Index during searches and keep the last model warm for up to 30 seconds. Uses more memory.' :
+            'Custom settings.'} {options.workers} {options.workers === 1 ? 'reader' : 'readers'} · {options.cache_mib} MiB per connection</p>
+          <label className="live-setting">Show search statistics
+            <input type="checkbox" checked={options.statistics}
+              onChange={e => setOptions({ ...options, statistics: e.target.checked })} />
+          </label>
           <label className="live-setting">Search as you type
             <select aria-label="Search as you type" value={options.live}
               onChange={e => setOptions({ ...options, live: Number(e.target.value) })}>
@@ -143,7 +156,7 @@ export function DocumentSettings({ roots, indexed, folders, watching, language, 
           {!!options.live && <p>Preview up to 100 local matches after 3 characters in indexed folders. Enter runs the selected mode.</p>}
           {stats && <div className="index-progress" role="status">
             <b>{(stats.entries ?? 0).toLocaleString()} entries · {stats.documents.toLocaleString()} documents · {fileSize(stats.bytes)}</b>
-            <span>{stats.paused ? 'Paused' : stats.waiting ? 'Waiting for idle' : stats.running ? 'Updating…' : stats.watching ? 'Watching ' + stats.watching + ' folders' : 'Idle'}</span>
+            <span>{stats.paused ? 'Paused' : stats.waiting ? 'Waiting for activity or memory use to drop' : stats.running ? 'Updating…' : stats.watching ? 'Watching ' + stats.watching + ' folders' : 'Idle'}</span>
             {(stats.running || stats.paused) && <button onClick={() => run(async () => {
               await invoke('pause_indexing', { paused: !stats.paused });
               setStats({ ...stats, paused: !stats.paused });
@@ -167,9 +180,13 @@ export function DocumentSettings({ roots, indexed, folders, watching, language, 
           <details className="index-options">
             <summary>Performance &amp; exclusions</summary>
             <label>Index when Tapp Find is idle
-              <input type="checkbox" checked={options.idle} onChange={e => setOptions({ ...options, idle: e.target.checked })} />
+              <input type="checkbox" checked={options.idle} onChange={e => setOptions({ ...options, idle: e.target.checked, continuous: false })} />
             </label>
             {options.idle && <p>Wait for five seconds without typing or clicking in Tapp Find before indexing.</p>}
+            <label>Pause indexing during searches
+              <input type="checkbox" disabled={options.idle} checked={!options.continuous}
+                onChange={e => setOptions({ ...options, continuous: !e.target.checked })} />
+            </label>
             {(['workers', 'cache_mib', 'storage_mib'] as const).map(key => <label key={key}>
               {{ workers: 'Document readers', cache_mib: 'SQLite cache per connection', storage_mib: 'Index storage budget' }[key]}
               <select value={options[key]} onChange={e => setOptions({ ...options, [key]: Number(e.target.value) })}>

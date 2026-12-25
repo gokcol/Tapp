@@ -62,15 +62,22 @@ fn zip_members_are_isolated_and_reusable() {
         assert_eq!(rows.len(), 1, "{done}");
         assert_eq!(rows[0]["name"], "team.zip");
         assert_eq!(rows[0]["match_count"], 3);
+        assert_eq!(rows[0]["previews"].as_array().unwrap().len(), 1);
         assert_eq!(
             rows[0]["previews"][0]["location"],
             "design/summary.md · Line 1"
         );
-        assert_eq!(
-            rows[0]["previews"][2]["location"],
-            "notes/plan.json · Line 1"
-        );
-        assert_eq!(rows[0]["previews"][2]["hit"], "Zürich");
+        let file = serde_json::from_value(rows[0].clone()).unwrap();
+        let cancel = AtomicBool::new(false);
+        let first =
+            serde_json::to_value(match_page(q.clone(), &file, 0, &cancel).unwrap()).unwrap();
+        assert_eq!(first["previews"].as_array().unwrap().len(), 3);
+        assert_eq!(first["previews"][0], rows[0]["previews"][0]);
+        let last = serde_json::to_value(match_page(q.clone(), &file, 2, &cancel).unwrap()).unwrap();
+        assert_eq!(last["match_count"], 3);
+        assert_eq!(last["previews"][0], first["previews"][2]);
+        assert_eq!(last["previews"][0]["location"], "notes/plan.json · Line 1");
+        assert_eq!(last["previews"][0]["hit"], "Zürich");
         q.rules[0].op = "contains".into();
         q.rules[0].value = "report Beta".into();
         assert!(collect(q.clone()).0.is_empty());
@@ -122,6 +129,43 @@ fn result_subset_only_visits_current_visible_candidates_without_recursing() {
 }
 
 #[test]
+fn archive_preview_budget_and_offsets_span_multiple_members() {
+    let dir = tempfile::tempdir().unwrap();
+    zip_file(
+        &dir.path().join("reports.zip"),
+        &[
+            ("a.txt", "tax\ntax\ntax"),
+            ("skip.txt", "tax\nexclude"),
+            ("b.txt", "tax\ntax\ntax"),
+            ("c.txt", "tax"),
+        ],
+    );
+    let mut q = make_query(dir.path(), "tax");
+    // The second rule rejects an entry after the first rule has found hits.
+    q.rules.push(Rule {
+        field: "content".into(),
+        op: "not_contains".into(),
+        value: "exclude".into(),
+    });
+    let row = collect(q.clone()).0.remove(0);
+    assert_eq!(row["match_count"], 7);
+    assert_eq!(row["previews"].as_array().unwrap().len(), 1);
+    let file = serde_json::from_value(row).unwrap();
+    let page = |offset| {
+        let batch = match_page(q.clone(), &file, offset, &AtomicBool::new(false)).unwrap();
+        serde_json::to_value(batch).unwrap()
+    };
+    let first = page(0);
+    assert_eq!(first["previews"].as_array().unwrap().len(), 5);
+    assert_eq!(first["previews"][4]["location"], "b.txt · Line 2");
+    let last = page(5);
+    assert_eq!(last["match_count"], 7);
+    assert_eq!(last["previews"].as_array().unwrap().len(), 2);
+    assert_eq!(last["previews"][0]["location"], "b.txt · Line 3");
+    assert_eq!(last["previews"][1]["location"], "c.txt · Line 1");
+}
+
+#[test]
 fn lazily_page_original_text_and_reject_changed_results() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -133,7 +177,13 @@ fn lazily_page_original_text_and_reject_changed_results() {
     for op in ["expression", "contains", "regex"] {
         q.rules[0].op = op.into();
         let row = collect(q.clone()).0.remove(0);
+        assert_eq!(row["previews"].as_array().unwrap().len(), 1);
+        assert_eq!(row["match_count"], 12);
         let file = serde_json::from_value(row).unwrap();
+        let first =
+            serde_json::to_value(match_page(q.clone(), &file, 0, &cancel).unwrap()).unwrap();
+        assert_eq!(first["previews"].as_array().unwrap().len(), 5);
+        assert_eq!(first["previews"][4]["location"], "Line 5");
         let next = serde_json::to_value(match_page(q.clone(), &file, 5, &cancel).unwrap()).unwrap();
         assert_eq!(next["previews"][0]["location"], "Line 6");
         assert_eq!(next["previews"][0]["hit"], "bütçe");

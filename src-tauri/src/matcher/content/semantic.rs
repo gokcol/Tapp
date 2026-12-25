@@ -3,6 +3,7 @@
 mod keywords;
 pub(crate) mod pack;
 mod similar;
+use super::local::policy::Policy;
 use keywords::Keywords;
 #[cfg(test)]
 pub(crate) use pack::install;
@@ -41,7 +42,12 @@ pub(super) struct Hit {
 }
 
 impl Meaning {
-    fn load(root: Option<&Path>, choice: &str, other: Option<&Self>) -> Result<Self, String> {
+    fn load(
+        root: Option<&Path>,
+        choice: &str,
+        other: Option<&Self>,
+        policy: &Policy,
+    ) -> Result<Self, String> {
         let (model, precision) = if let Some(other) = other {
             (other.model.clone(), other.precision)
         } else if let Some(root) = root {
@@ -53,7 +59,7 @@ impl Meaning {
                     && full.is_file());
             let path = if precision { full } else { compact };
             if path.is_file() {
-                (Some(Arc::new(Model::load(&path)?)), precision)
+                (Some(Model::load(&path, policy)?), precision)
             } else if !choice.is_empty() && choice != "auto" {
                 return Err(
                     "The selected model is unavailable. Choose Automatic under Index & OCR.".into(),
@@ -79,11 +85,12 @@ impl Meaning {
         other: Option<&Self>,
         smart: bool,
         choice: &str,
+        policy: &Policy,
     ) -> Result<Self, String> {
         if text.len() > 4096 {
             return Err("Shorten the topic to 4 KiB.".into());
         }
-        let mut m = Self::load(root, choice, other)?;
+        let mut m = Self::load(root, choice, other, policy)?;
         if smart {
             m.keywords = Some(Keywords::new(text))
         } else if m.model.is_none() {
@@ -102,9 +109,10 @@ impl Meaning {
         root: Option<&Path>,
         text: &str,
         choice: &str,
+        policy: &Policy,
         cancel: &AtomicBool,
     ) -> Result<Self, String> {
-        let mut m = Self::load(root, choice, None)?;
+        let mut m = Self::load(root, choice, None, policy)?;
         m.reference = Some(Fingerprint::new(text, cancel).ok_or("Search cancelled.")?);
         if let Some(model) = &m.model {
             // Cover the whole source without embedding every page just to
@@ -323,7 +331,15 @@ mod tests {
             ("dépenses de voyage", "Billets de train et frais de séjour"),
             ("gastos de viaje", "Reservas de hoteles y billetes de avión"),
         ] {
-            let q = Meaning::topic(Some(dir.path()), query, None, false, "auto").unwrap();
+            let q = Meaning::topic(
+                Some(dir.path()),
+                query,
+                None,
+                false,
+                "auto",
+                &Policy::default(),
+            )
+            .unwrap();
             let score = |s: &str| {
                 let v = q.model.as_ref().unwrap().embed(s).unwrap();
                 let score = v

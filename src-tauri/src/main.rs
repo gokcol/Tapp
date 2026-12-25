@@ -2,6 +2,7 @@
 mod document;
 mod locations;
 mod matcher;
+mod resources;
 mod search;
 use matcher::content::{discovery, maintenance};
 use std::io::{self, BufWriter, Write};
@@ -92,6 +93,7 @@ async fn match_page(
     }
     let gate = jobs.gate.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let _foreground = resources::Foreground::begin();
         let _guard = gate.lock().unwrap_or_else(|e| e.into_inner());
         if flag.load(Ordering::Relaxed) {
             return Err("Search cancelled.".into());
@@ -129,6 +131,7 @@ async fn discover(
     let flag = jobs.begin(id.clone());
     let gate = jobs.gate.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let _foreground = resources::Foreground::begin();
         let _guard = gate.lock().unwrap_or_else(|poison| poison.into_inner());
         let mut last = std::time::Instant::now();
         discovery::run(query, files, operation, &question, &flag, |done, total| {
@@ -156,6 +159,7 @@ async fn search(
     // preview waiting here never allocates its own resources.
     let gate = jobs.gate.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let _foreground = resources::Foreground::begin();
         let _guard = gate.lock().unwrap_or_else(|poison| poison.into_inner());
         if flag.load(Ordering::Relaxed) {
             return Err("Search cancelled.".to_owned());
@@ -225,6 +229,7 @@ fn main() {
             matcher::content::semantic::pack::model_packs,
             matcher::content::semantic::pack::model_installed,
             maintenance::index_status,
+            resources::process_memory,
             maintenance::index_activity,
             maintenance::pause_indexing,
             maintenance::manage_index,

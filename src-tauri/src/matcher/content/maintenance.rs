@@ -3,6 +3,7 @@
 use super::{
     local::{
         self,
+        catalog::Scope,
         policy::{Exclusions, Policy},
         Index,
     },
@@ -32,6 +33,7 @@ pub(crate) struct Progress {
     skipped: usize,
     entries: u64,
     ready: Vec<String>,
+    interrupted: Vec<String>,
     paused: bool,
     waiting: bool,
     files: usize,
@@ -46,6 +48,7 @@ struct Worker {
     task: JoinHandle<()>,
 }
 struct Schedule {
+    pressure: crate::resources::Pressure,
     policy: Policy,
     excludes: Exclusions,
     activity: Arc<Mutex<Instant>>,
@@ -54,6 +57,7 @@ impl Schedule {
     fn new(policy: Policy, activity: Arc<Mutex<Instant>>) -> Result<Self, String> {
         let excludes = policy.exclusions()?;
         Ok(Self {
+            pressure: Default::default(),
             policy,
             excludes,
             activity,
@@ -63,6 +67,8 @@ impl Schedule {
         let mut paused = false;
         while !stop.load(Ordering::Relaxed)
             && (status.lock().unwrap().paused
+                || self.pressure.high()
+                || (!self.policy.continuous && crate::resources::searching())
                 || (self.policy.idle
                     && self.activity.lock().unwrap().elapsed() < Duration::from_secs(5)))
         {
@@ -159,13 +165,21 @@ fn database(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 }
 
 #[tauri::command]
-pub(crate) async fn index_status(app: tauri::AppHandle) -> Result<Progress, String> {
+pub(crate) async fn index_status(
+    app: tauri::AppHandle,
+    brief: Option<bool>,
+) -> Result<Progress, String> {
     let db = database(&app)?;
     let mut p = app.state::<Service>().status.lock().unwrap().clone();
-    (p.documents, p.bytes, p.entries, p.ready) =
-        tauri::async_runtime::spawn_blocking(move || local::stats(&db))
-            .await
-            .map_err(|e| e.to_string())?;
+    (p.documents, p.bytes, p.entries, p.ready, p.interrupted) =
+        tauri::async_runtime::spawn_blocking(move || {
+            local::read_progress(&db, brief.unwrap_or(false))
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    if p.running {
+        p.interrupted.clear();
+    }
     Ok(p)
 }
 
@@ -231,7 +245,7 @@ fn allowed(root: &Path, path: &Path, meta: &std::fs::Metadata) -> bool {
                 && !(meta.is_dir() && (package(path) || trash_dir(path)))))
 }
 
-fn eligible(root: &Path, path: &Path) -> Option<std::fs::Metadata> {
+fn visible_entry(root: &Path, path: &Path) -> Option<std::fs::Metadata> {
     let rel = path.strip_prefix(root).ok()?;
     let mut dir = root.to_path_buf();
     let mut meta = dir.symlink_metadata().ok()?;
@@ -256,13 +270,15 @@ fn eligible(root: &Path, path: &Path) -> Option<std::fs::Metadata> {
             return None;
         }
     }
-    meta.is_file().then_some(meta)
+    Some(meta)
 }
 
 fn refresh_file(index: &Index, root: &Path, path: &Path, stop: &AtomicBool, status: &Shared) {
     let read = || -> Result<(), &'static str> {
         // A directory may have become a link since the filename sweep.
-        let meta = eligible(root, path).ok_or("unreadable")?;
+        let meta = visible_entry(root, path)
+            .filter(|m| m.is_file())
+            .ok_or("unreadable")?;
         // Any matching OCR language stamp is fresher than a plain refresh.
         let key = local::stamp(&meta, "").ok_or("unreadable")?;
         if index.current(path, &key).map_err(|_| "busy")? {
@@ -328,185 +344,311 @@ fn sweep(
     schedule: &Schedule,
 ) -> Result<(), String> {
     let index = Index::connect(db, None, &schedule.policy).ok_or("Cannot open the local index.")?;
-    // Keep just the bounded watcher batch or the completed folder IDs. A
-    // full sweep streams paths out of the SQLite extension index below.
-    let mut changed = Vec::new();
-    let mut completed = Vec::new();
-    if let Some(paths) = changes {
-        for path in paths {
-            schedule.yield_until_idle(&index, stop, status);
-            if stop.load(Ordering::Relaxed) {
-                break;
-            }
-            let mut keep = None;
-            let mut tracked = false;
-            for root in roots.iter().filter(|r| path.starts_with(r)) {
-                let Some(scope) = index.scope(root).map_err(catalog_error)? else {
-                    continue;
-                };
-                tracked = true;
-                if !schedule.excludes.excludes(&path, false) {
-                    if let Some(meta) = eligible(root, &path) {
-                        let depth = path.strip_prefix(root).unwrap().components().count();
-                        index
-                            .record(scope, &path, depth, &meta)
-                            .map_err(catalog_error)?;
-                        keep = Some(root);
-                        continue;
-                    }
-                }
-                index.remove_record(scope, &path).map_err(catalog_error)?;
-            }
-            status.lock().unwrap().files += 1;
-            if let Some(root) = keep {
-                if supported(&path, false) {
-                    changed.push((root, path));
-                }
-            } else if tracked {
-                index.remove(&path).map_err(catalog_error)?;
-            }
-        }
-    } else {
-        for root in roots {
-            if !root
-                .symlink_metadata()
-                .is_ok_and(|m| m.is_dir() && !m.is_symlink())
-            {
-                status.lock().unwrap().error = "An index folder is unavailable.".into();
-                continue;
-            }
-            schedule.yield_until_idle(&index, stop, status);
-            if stop.load(Ordering::Relaxed) {
-                break;
-            }
-            // Reclaim stale cache entries before extending a nearly full
-            // older database. Existing valid cached documents stay intact.
-            index
-                .prune(std::slice::from_ref(root), false, &schedule.excludes, stop)
-                .map_err(catalog_error)?;
+    let full = changes.is_none();
+    if full {
+        index.refresh_pending(roots, true).map_err(catalog_error)?;
+    }
+    let pass = Refresh {
+        db,
+        index: &index,
+        stop,
+        status,
+        schedule,
+    };
+    let result = pass.run(roots, changes);
+    // Revisit cancelled or interrupted roots on launch, but do not keep
+    // retrying a completed scan that exhausted its storage allowance.
+    if full && !stop.load(Ordering::Relaxed) {
+        index.refresh_pending(roots, false).map_err(catalog_error)?;
+    }
+    result
+}
+
+struct Refresh<'a> {
+    db: &'a Path,
+    index: &'a Index,
+    stop: &'a AtomicBool,
+    status: &'a Shared,
+    schedule: &'a Schedule,
+}
+
+impl Refresh<'_> {
+    // Apply identical visibility, mount, depth and exclusion rules to a
+    // directory update and a full root walk. Depth is relative to the root.
+    fn walk(&self, root: &Path, start: &Path, scope: Scope, depth: usize) -> Result<(), String> {
+        let Self {
+            db,
+            index,
+            stop,
+            status,
+            schedule,
+        } = *self;
+        let mut walk = walkdir::WalkDir::new(start)
+            .follow_links(false)
+            .follow_root_links(false)
+            .max_depth(1000 - depth)
+            .into_iter();
+        #[cfg(target_os = "linux")]
+        use std::os::unix::fs::MetadataExt;
+        #[cfg(target_os = "linux")]
+        let device = root.metadata().ok().map(|m| m.dev());
+        while let Some(item) = walk.next() {
+            schedule.yield_until_idle(index, stop, status);
             if stop.load(Ordering::Relaxed) {
                 return Ok(());
             }
-            let scope = index.begin_root(root).map_err(catalog_error)?;
-            let mut walk = walkdir::WalkDir::new(root)
-                .follow_links(false)
-                .follow_root_links(false)
-                .max_depth(1000)
-                .into_iter();
+            let Ok(item) = item else {
+                status.lock().unwrap().skipped += 1;
+                continue;
+            };
+            let path = item.path();
+            let dir = item.file_type().is_dir();
+            if schedule.excludes.excludes(path, dir)
+                || path == db
+                || (path.parent() == db.parent()
+                    && path
+                        .file_name()
+                        .is_some_and(|n| n.to_string_lossy().starts_with(local::FILE)))
+            {
+                if dir {
+                    walk.skip_current_dir();
+                }
+                continue;
+            }
+            let Ok(meta) = item.metadata() else {
+                status.lock().unwrap().skipped += 1;
+                if dir {
+                    walk.skip_current_dir();
+                }
+                continue;
+            };
             #[cfg(target_os = "linux")]
-            use std::os::unix::fs::MetadataExt;
-            #[cfg(target_os = "linux")]
-            let device = root.metadata().ok().map(|m| m.dev());
-            while let Some(item) = walk.next() {
-                schedule.yield_until_idle(&index, stop, status);
+            if dir && device.is_some_and(|dev| dev != meta.dev()) {
+                walk.skip_current_dir();
+                continue;
+            }
+            if !allowed(root, path, &meta) || path.to_str().is_none() {
+                if dir {
+                    walk.skip_current_dir();
+                }
+                continue;
+            }
+            index
+                .record(scope, path, depth + item.depth(), &meta)
+                .map_err(catalog_error)?;
+            status.lock().unwrap().files += 1;
+        }
+
+        Ok(())
+    }
+
+    // Read at most 256 names at a time, even for a directory containing
+    // hundreds of thousands of files. The callback may remove these records.
+    fn descendants(
+        &self,
+        scope: Scope,
+        path: &Path,
+        mut visit: impl FnMut(&Path, bool, bool) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        let mut after = String::new();
+        while !self.stop.load(Ordering::Relaxed) && self.index.writable() {
+            let page = self
+                .index
+                .subtree_page(scope, path, &after)
+                .map_err(catalog_error)?;
+            if page.is_empty() {
+                break;
+            }
+            for (name, current, file) in page {
+                self.schedule
+                    .yield_until_idle(self.index, self.stop, self.status);
+                if self.stop.load(Ordering::Relaxed) || !visit(Path::new(&name), current, file)? {
+                    return Ok(());
+                }
+                after = name;
+            }
+        }
+        Ok(())
+    }
+
+    fn run(&self, roots: &[PathBuf], changes: Option<HashSet<PathBuf>>) -> Result<(), String> {
+        let Self {
+            db,
+            index,
+            stop,
+            status,
+            schedule,
+        } = *self;
+        // Keep only paths from the bounded event queue. Never collect every
+        // child from a directory move in memory.
+        let mut changed = Vec::new();
+        let mut completed = Vec::new();
+        if let Some(paths) = &changes {
+            let mut paths: Vec<_> = paths
+                .iter()
+                .filter(|p| !p.ancestors().skip(1).any(|a| paths.contains(a)))
+                .collect();
+            // Reclaim removed trees before adding their replacements.
+            paths.sort_by_cached_key(|p| p.symlink_metadata().is_ok());
+            for root in roots {
+                if !paths.iter().any(|p| p.starts_with(root)) {
+                    continue;
+                }
+                let Some(scope) = index.begin_changes(root).map_err(catalog_error)? else {
+                    continue;
+                };
+                for &path in &paths {
+                    let Ok(relative) = path.strip_prefix(root) else {
+                        continue;
+                    };
+                    let depth = relative.components().count();
+                    schedule.yield_until_idle(index, stop, status);
+                    if stop.load(Ordering::Relaxed) {
+                        return Ok(());
+                    }
+                    let meta = visible_entry(root, path).filter(|m| {
+                        depth <= 1000
+                            && path.to_str().is_some()
+                            && !schedule.excludes.excludes(path, m.is_dir())
+                            && !(path.parent() == db.parent()
+                                && path
+                                    .file_name()
+                                    .is_some_and(|n| n.to_string_lossy().starts_with(local::FILE)))
+                    });
+                    if let Some(meta) = meta.filter(|m| m.is_dir() || m.is_file()) {
+                        if meta.is_dir() {
+                            // A directory can replace a file with a cached body.
+                            if supported(path, false) {
+                                index.remove(path).map_err(catalog_error)?;
+                            }
+                            self.walk(root, path, scope, depth)?;
+                            changed.push((root, path, Some(scope)));
+                        } else {
+                            index
+                                .record(scope, path, depth, &meta)
+                                .map_err(catalog_error)?;
+                            status.lock().unwrap().files += 1;
+                            if supported(path, false) {
+                                changed.push((root, path, None));
+                            }
+                        }
+                    } else {
+                        index.remove_record(scope, path).map_err(catalog_error)?;
+                        index.remove(path).map_err(catalog_error)?;
+                        status.lock().unwrap().files += 1;
+                    }
+                    // Remove stale descendants also when a folder was replaced
+                    // by a file or symlink. Never walk a removed path.
+                    self.descendants(scope, path, |child, current, file| {
+                        if !current {
+                            index.remove_record(scope, child).map_err(catalog_error)?;
+                        }
+                        if !current || (!file && supported(child, false)) {
+                            index.remove(child).map_err(catalog_error)?;
+                        }
+                        Ok(true)
+                    })?;
+                }
+            }
+        } else {
+            for root in roots {
+                if !root
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_dir() && !m.is_symlink())
+                {
+                    status.lock().unwrap().error = "An index folder is unavailable.".into();
+                    continue;
+                }
+                schedule.yield_until_idle(index, stop, status);
                 if stop.load(Ordering::Relaxed) {
                     return Ok(());
                 }
-                let Ok(item) = item else {
-                    status.lock().unwrap().skipped += 1;
-                    continue;
-                };
-                let path = item.path();
-                let dir = item.file_type().is_dir();
-                if schedule.excludes.excludes(path, dir)
-                    || path == db
-                    || (path.parent() == db.parent()
-                        && path
-                            .file_name()
-                            .is_some_and(|n| n.to_string_lossy().starts_with(local::FILE)))
-                {
-                    if dir {
-                        walk.skip_current_dir();
-                    }
-                    continue;
-                }
-                let Ok(meta) = item.metadata() else {
-                    status.lock().unwrap().skipped += 1;
-                    if dir {
-                        walk.skip_current_dir();
-                    }
-                    continue;
-                };
-                #[cfg(target_os = "linux")]
-                if dir && device.is_some_and(|dev| dev != meta.dev()) {
-                    walk.skip_current_dir();
-                    continue;
-                }
-                if !allowed(root, path, &meta) || path.to_str().is_none() {
-                    if dir {
-                        walk.skip_current_dir();
-                    }
-                    continue;
-                }
+                // Reclaim stale cache entries before extending a nearly full
+                // older database. Existing valid cached documents stay intact.
                 index
-                    .record(scope, path, item.depth(), &meta)
+                    .prune(std::slice::from_ref(root), false, &schedule.excludes, stop)
                     .map_err(catalog_error)?;
-                status.lock().unwrap().files += 1;
+                if stop.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                let scope = index.begin_root(root).map_err(catalog_error)?;
+                self.walk(root, root, scope, 0)?;
+                index.complete_root(scope, stop).map_err(catalog_error)?;
+                completed.push((root, scope));
             }
-            index.complete_root(scope, stop).map_err(catalog_error)?;
-            completed.push((root, scope));
         }
-    }
-
-    if stop.load(Ordering::Relaxed) {
-        return Ok(());
-    }
-    if !index.writable() {
-        return Err(if index.full.load(Ordering::Relaxed) {
-            NO_ROOM
-        } else {
-            "Index busy. Try Refresh again."
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
         }
-        .into());
-    }
-    index.start_documents().map_err(catalog_error)?;
-    let previous = status.lock().unwrap().updated;
-    let visit = |root: &Path, path: &Path| {
-        schedule.yield_until_idle(&index, stop, status);
-        if stop.load(Ordering::Relaxed) || !index.writable() {
-            return false;
+        if !index.writable() {
+            return Err(if index.full.load(Ordering::Relaxed) {
+                NO_ROOM
+            } else {
+                "Index busy. Try Refresh again."
+            }
+            .into());
         }
-        refresh_file(&index, root, path, stop, status);
-        // Never count pending writes lost to a later SQLITE_FULL rollback.
-        status.lock().unwrap().updated = previous + index.written();
-        index.writable()
-    };
-    for (root, path) in changed {
-        if !visit(root, &path) {
-            break;
+        index.start_documents().map_err(catalog_error)?;
+        let previous = status.lock().unwrap().updated;
+        let visit = |root: &Path, path: &Path| {
+            schedule.yield_until_idle(index, stop, status);
+            if stop.load(Ordering::Relaxed) || !index.writable() {
+                return false;
+            }
+            refresh_file(index, root, path, stop, status);
+            // Never count pending writes lost to a later SQLITE_FULL rollback.
+            status.lock().unwrap().updated = previous + index.written();
+            index.writable()
+        };
+        for (root, path, subtree) in changed {
+            if let Some(scope) = subtree {
+                self.descendants(scope, path, |child, current, file| {
+                    Ok(!current || !file || !supported(child, false) || visit(root, child))
+                })?;
+            } else if !visit(root, path) {
+                break;
+            }
         }
-    }
-    'folders: for (root, scope) in completed {
-        for ext in DOCUMENT_EXTENSIONS {
-            let mut cursor = 0;
-            loop {
-                if stop.load(Ordering::Relaxed) || !index.writable() {
-                    break 'folders;
-                }
-                let page = index
-                    .document_page(scope, ext, cursor)
-                    .map_err(catalog_error)?;
-                if page.is_empty() {
-                    break;
-                }
-                for (id, path) in page {
-                    cursor = id;
-                    if !visit(root, Path::new(&path)) {
+        'folders: for (root, scope) in completed {
+            for ext in DOCUMENT_EXTENSIONS {
+                let mut cursor = 0;
+                loop {
+                    if stop.load(Ordering::Relaxed) || !index.writable() {
                         break 'folders;
                     }
+                    let page = index
+                        .document_page(scope, ext, cursor)
+                        .map_err(catalog_error)?;
+                    if page.is_empty() {
+                        break;
+                    }
+                    for (id, path) in page {
+                        cursor = id;
+                        if !visit(root, Path::new(&path)) {
+                            break 'folders;
+                        }
+                    }
                 }
             }
+            if !stop.load(Ordering::Relaxed) && roots.len() > 1 {
+                // A later root may be interrupted. Publish this root's text
+                // first so recovery can skip already finished folders.
+                index.finish();
+                index
+                    .refresh_pending(std::slice::from_ref(root), false)
+                    .map_err(catalog_error)?;
+            }
         }
+        index.finish();
+        let mut p = status.lock().unwrap();
+        p.updated = previous + index.written();
+        if index.full.load(Ordering::Relaxed) {
+            p.error = TEXT_FULL.into();
+        } else if index.failed.load(Ordering::Relaxed) {
+            p.error = "Document cache busy. Use Hybrid or refresh again.".into();
+        }
+        Ok(())
     }
-    index.finish();
-    let mut p = status.lock().unwrap();
-    p.updated = previous + index.written();
-    if index.full.load(Ordering::Relaxed) {
-        p.error = TEXT_FULL.into();
-    } else if index.failed.load(Ordering::Relaxed) {
-        p.error = "Document cache busy. Use Hybrid or refresh again.".into();
-    }
-    Ok(())
 }
 
 fn maintain(
@@ -527,14 +669,15 @@ fn maintain(
         Some(
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
                 if let Ok(e) = &event {
-                    if e.kind.is_access()
-                        || (!e.paths.is_empty()
-                            && e.paths.iter().all(|p| {
-                                p.parent() == own.as_deref()
-                                    && p.file_name().is_some_and(|s| {
-                                        s.to_string_lossy().starts_with(local::FILE)
-                                    })
-                            }))
+                    if !e.need_rescan()
+                        && (e.kind.is_access()
+                            || (!e.paths.is_empty()
+                                && e.paths.iter().all(|p| {
+                                    p.parent() == own.as_deref()
+                                        && p.file_name().is_some_and(|s| {
+                                            s.to_string_lossy().starts_with(local::FILE)
+                                        })
+                                })))
                     {
                         return;
                     }
@@ -597,12 +740,18 @@ fn maintain(
             if event.need_rescan() || event.paths.is_empty() {
                 full = true;
             }
-            let directory_event = matches!(
-                event.kind,
-                notify::EventKind::Remove(notify::event::RemoveKind::Folder)
-            );
             for path in event.paths {
-                if full || changed.len() >= 1024 || directory_event || path.is_dir() {
+                // Unknown roots, a move across a watched root boundary, or
+                // dropped events require a conservative recovery sweep.
+                if full
+                    || changed.len() >= 1024
+                    || path.to_str().is_none()
+                    || !watch.iter().any(|root| path.starts_with(root))
+                    || watch.iter().any(|root| root.starts_with(&path))
+                    || path
+                        .components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir))
+                {
                     full = true;
                 } else {
                     changed.insert(path);
@@ -611,6 +760,14 @@ fn maintain(
         }
         if !full && changed.is_empty() {
             continue;
+        }
+        // On case-insensitive volumes both names of a case-only rename can
+        // still resolve. A fresh walk gets the spelling from the directory.
+        if !full && changed.len() > 1 {
+            let mut folded = HashSet::with_capacity(changed.len());
+            full = changed
+                .iter()
+                .any(|path| !folded.insert(path.to_string_lossy().to_lowercase()));
         }
         status.lock().unwrap().running = true;
         let result = sweep(
@@ -645,6 +802,9 @@ pub(crate) fn build_fixture(db: &Path, roots: &[PathBuf], policy: Policy) {
 }
 
 #[cfg(test)]
+mod benchmark;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
@@ -676,6 +836,7 @@ mod tests {
         assert!(bytes <= 1024 * 1024);
         assert_eq!((docs, entries, ready.len()), (260, 264, 2));
         assert_eq!(p.lock().unwrap().error, TEXT_FULL);
+        assert!(local::refresh_stats(&db).4.is_empty());
         assert_eq!(p.lock().unwrap().updated, 260);
 
         let new_name = roots[1].join("fresh.bin");
@@ -781,6 +942,146 @@ mod tests {
     }
 
     #[test]
+    fn subtree_updates_preserve_siblings_skip_hidden_and_remove_nested_files() {
+        let _guard = local::TEST_INDEX.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join(local::FILE);
+        let roots = ["work", "other"].map(|name| dir.path().join(name));
+        let old = roots[0].join("100%_done");
+        let new = roots[0].join("notes");
+        let sibling = roots[0].join("100%_done2");
+        for d in [&roots[1], &sibling] {
+            fs::create_dir_all(d).unwrap();
+            fs::write(d.join("a.txt"), "leave alone").unwrap();
+        }
+        let stop = AtomicBool::new(false);
+        let schedule = Schedule::new(
+            Policy {
+                folders: "excluded".into(),
+                ..Default::default()
+            },
+            Service::default().activity,
+        )
+        .unwrap();
+        let events = |paths: Vec<PathBuf>| {
+            let progress = Shared::default();
+            sweep(
+                &db,
+                &roots,
+                Some(paths.into_iter().collect()),
+                &stop,
+                &progress,
+                &schedule,
+            )
+            .unwrap();
+            let p = progress.lock().unwrap();
+            assert!(p.error.is_empty(), "{}", p.error);
+            (p.files, p.checked, p.updated)
+        };
+        sweep(&db, &roots, None, &stop, &Shared::default(), &schedule).unwrap();
+        let sub = old.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        for folder in [".hidden", "excluded"] {
+            fs::create_dir(old.join(folder)).unwrap();
+            fs::write(old.join(folder).join("hidden.txt"), "skip").unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&roots[1], old.join("link")).unwrap();
+        for n in 0..260 {
+            fs::write(sub.join(format!("note{n}.txt")), "note").unwrap();
+        }
+        let file = sub.join("note0.txt");
+        // Notifications for both a folder and its children are coalesced.
+        assert_eq!(
+            events(vec![old.clone(), sub.clone(), file.clone()]),
+            (262, 260, 260)
+        );
+        assert_eq!(local::stats(&db).0, 262);
+        assert_eq!(local::stats(&db).2, 267);
+        let sql = rusqlite::Connection::open(&db).unwrap();
+        let depth: i64 = sql
+            .query_row(
+                "SELECT depth FROM files WHERE path=?",
+                [file.to_string_lossy()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(depth, 3);
+        // A notification about the parent can cover an unreported deletion.
+        fs::remove_file(file).unwrap();
+        assert_eq!(events(vec![old.clone()]), (261, 259, 0));
+        assert_eq!(local::stats(&db).0, 261);
+        fs::rename(&old, &new).unwrap();
+        assert_eq!(events(vec![old.clone(), new.clone()]), (262, 259, 259));
+        assert_eq!(local::stats(&db).2, 266);
+        let other_generation: i64 = sql
+            .query_row(
+                "SELECT generation FROM scopes WHERE root=?",
+                [roots[1].to_string_lossy()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(other_generation, 1);
+        fs::remove_dir_all(&new).unwrap();
+        assert_eq!(events(vec![new]), (1, 0, 0));
+        let (docs, _, entries, ready) = local::stats(&db);
+        assert_eq!((docs, entries, ready.len()), (2, 5, 2));
+        // Replacing a document with a folder must discard its cached text.
+        let same = sibling.join("a.txt");
+        fs::remove_file(&same).unwrap();
+        fs::create_dir(&same).unwrap();
+        fs::write(same.join("nested.txt"), "nested").unwrap();
+        assert_eq!(events(vec![sibling]), (3, 1, 1));
+        assert_eq!(local::stats(&db).0, 2);
+        fs::remove_dir_all(&same).unwrap();
+        fs::write(&same, "restored").unwrap();
+        assert_eq!(events(vec![same]), (1, 1, 1));
+        assert_eq!(local::stats(&db).0, 2);
+        assert_eq!(local::stats(&db).2, 5);
+    }
+
+    #[test]
+    fn interrupted_refresh_reuses_completed_text_and_clears_recovery_state() {
+        let _guard = local::TEST_INDEX.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join(local::FILE);
+        let root = dir.path().join("work");
+        let roots = std::slice::from_ref(&root);
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("done.txt"), "cached").unwrap();
+        let schedule = Schedule::new(Policy::default(), Service::default().activity).unwrap();
+        let stop = AtomicBool::new(false);
+        sweep(&db, roots, None, &stop, &Shared::default(), &schedule).unwrap();
+        assert!(local::refresh_stats(&db).4.is_empty());
+        // A cancelled manual refresh can leave a complete filename snapshot.
+        fs::write(root.join("added.txt"), "new").unwrap();
+        sweep(
+            &db,
+            roots,
+            None,
+            &AtomicBool::new(true),
+            &Shared::default(),
+            &schedule,
+        )
+        .unwrap();
+        let (_, _, _, ready, interrupted) = local::refresh_stats(&db);
+        assert_eq!(ready, vec![root.to_string_lossy()]);
+        assert_eq!(ready, interrupted);
+        let status = Shared::default();
+        sweep(&db, roots, None, &stop, &status, &schedule).unwrap();
+        assert_eq!(local::stats(&db).0, 2);
+        assert_eq!(status.lock().unwrap().updated, 1);
+        assert!(local::refresh_stats(&db).4.is_empty());
+        // Forget also clears interrupted filename passes.
+        let index = Index::connect(&db, None, &schedule.policy).unwrap();
+        index.refresh_pending(roots, true).unwrap();
+        index.begin_root(&root).unwrap();
+        assert_eq!(local::refresh_stats(&db).4, ready);
+        index.forget_root(&root).unwrap();
+        assert!(local::refresh_stats(&db).4.is_empty());
+    }
+
+    #[test]
     fn idle_wait_and_pause_release_cleanly_on_cancellation() {
         let _guard = local::TEST_INDEX.lock().unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -872,6 +1173,24 @@ mod tests {
         });
         fs::remove_file(renamed).unwrap();
         wait(&|| local::stats(&db).2 == 1);
+        let nested = root.join("folder");
+        let moved = root.join("moved");
+        fs::create_dir(&nested).unwrap();
+        fs::write(nested.join("child.txt"), "hello").unwrap();
+        wait(&|| local::stats(&db).0 == 1 && local::stats(&db).2 == 3);
+        fs::rename(&nested, &moved).unwrap();
+        wait(&|| {
+            let db = rusqlite::Connection::open(&db).unwrap();
+            db.query_row(
+                "SELECT count(*) FROM documents WHERE path=?",
+                [moved.join("child.txt").as_os_str().as_encoded_bytes()],
+                |r| r.get::<_, i64>(0),
+            )
+            .ok()
+                == Some(1)
+        });
+        fs::remove_dir_all(&moved).unwrap();
+        wait(&|| local::stats(&db).2 == 1 && local::stats(&db).0 == 0);
         service
             .change(db, vec![], vec![], vec![], false, Policy::default())
             .unwrap();

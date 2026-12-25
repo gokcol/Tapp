@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
+import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { loadComponents } from '../tests/helpers/load-components.mjs';
 
@@ -18,7 +19,17 @@ assert.ok(Number.isFinite(batchMs) && batchMs >= 0, 'Batch interval must be nonn
 assert.ok(count >= 1000 && count <= 50000 && count % batchSize === 0, 'Use 1,000–50,000 rows in multiples of 100');
 
 // Reproducible mixed names, repeated across directories to exercise path tie breaks.
-const rows = Array.from({ length: count }, (_, i) => {
+// Replay the real serialized multi-hit rows from benchmark_preview_payload.
+// Keep the source bytes outside the measured heap. Parse each batch as it arrives.
+const replay = process.env.TAPP_BENCH_REPLAY;
+const lines = replay && readFileSync(resolve(replay, 'preview.ndjson'), 'utf8').trimEnd().split('\n');
+if (lines) assert.equal(lines.length, count);
+const rows = lines ? lines.map((line, index) => {
+  const { name, path, match_count, previews } = JSON.parse(line);
+  assert.equal(match_count, 5);
+  assert.equal(previews[0].hit, 'annual budget');
+  return { name, path, index };
+}) : Array.from({ length: count }, (_, i) => {
   const extension = ['txt', 'pdf', 'png', 'xlsx'][i % 4];
   const name = ['Report', 'Scan', 'Photo', 'Notes', 'Plan'][i % 5] + '-' + (i % 10000) + '.' + extension;
   const path = '/sample/Projects/Folder-' + Math.floor(i / 100) + '/' + name;
@@ -103,7 +114,8 @@ const start = performance.now();
 // Even when behind, each native event gets its own task in the event loop.
 for (let offset = 0; offset < count; offset += batchSize) {
   await delay(Math.max(0, start + offset / batchSize * batchMs - performance.now()));
-  emit({ type: 'batch', rows: rows.slice(offset, offset + batchSize), scanned: offset + batchSize, source: 'filesystem' });
+  const group = rows.slice(offset, offset + batchSize);
+  emit({ type: 'batch', rows: lines ? group.map(r => JSON.parse(lines[r.index])) : group, scanned: offset + batchSize, source: 'filesystem' });
   peakHeap = Math.max(peakHeap, process.memoryUsage().heapUsed);
 }
 await delay(0);
@@ -116,6 +128,8 @@ lag.disable();
 observer.disconnect();
 Array.prototype.sort = nativeSort;
 peakHeap = Math.max(peakHeap, process.memoryUsage().heapUsed);
+global.gc?.();
+const retained = process.memoryUsage().heapUsed - initialHeap;
 assert.ok(visibleUpdates > 1, 'Expected progressive results before completion');
 
 // Outside the timed region, verify the virtual list at three positions and
@@ -141,6 +155,7 @@ console.log(JSON.stringify({
   project, node: process.version, rows: count, batchSize, batchMs, gcBeforeRun: !!global.gc,
   firstRowsMs: Math.round(firstRowsMs), elapsedMs: Math.round(elapsed), cpuMs: Math.round((cpu.user + cpu.system) / 1000),
   visibleUpdates, sorts, sortedRows, sortMs: Math.round(sortMs),
+  retainedMiB: global.gc ? Math.round(retained / 10485.76) / 100 : null,
   peakHeapGrowthMiB: Math.round((peakHeap - initialHeap) / 1048576),
   eventLoopP95Ms: Math.round(lag.percentile(95) / 1e6), eventLoopMaxMs: Math.round(lag.max / 1e6),
   verified: true,

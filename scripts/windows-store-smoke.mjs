@@ -229,8 +229,13 @@ try {
   await query.press('Enter');
   await note.locator('.inline-preview mark').filter({hasText:/^review$/i}).waitFor();
   await note.click();
+  // The row streams only one excerpt. The selected document fetches its
+  // first five matches on demand, with the next page starting at match six.
+  await matches.getByRole('button', {name:'Match 5, Line 6', exact:true}).waitFor();
   await matches.getByRole('button', {name:'Next page of matches'}).click();
   await matches.locator('.preview-location').filter({hasText:/Line 7/}).waitFor();
+  await matches.getByRole('button', {name:'Previous page of matches'}).click();
+  await matches.locator('.preview-location').filter({hasText:/^Line 1$/}).waitFor();
   await page.getByRole('combobox', {name:'Search scope',exact:true}).selectOption('smart');
   await query.fill('Documents about amber lantern');
   await query.press('Enter');

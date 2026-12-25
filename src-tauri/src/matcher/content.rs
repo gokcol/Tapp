@@ -30,7 +30,30 @@ use unicode_segmentation::UnicodeSegmentation;
 
 const MAX_FILE: usize = 32 * 1024 * 1024;
 const MAX_TEXT: usize = 16 * 1024 * 1024;
-const MAX_PREVIEWS: usize = 5;
+// Search rows only display their first hit. The inspector requests a page
+// explicitly (including offset zero), without increasing the per-row payload.
+const MATCH_PAGE_SIZE: usize = 5;
+
+#[derive(Clone, Copy)]
+struct PreviewWindow {
+    skip: usize,
+    remaining: usize,
+    page_map: bool,
+}
+
+impl PreviewWindow {
+    fn take(&mut self) -> bool {
+        if self.skip > 0 {
+            self.skip -= 1;
+            return false;
+        }
+        if self.remaining == 0 {
+            return false;
+        }
+        self.remaining -= 1;
+        true
+    }
+}
 
 const DOCUMENT_EXTENSIONS: &[&str] = &[
     "txt", "md", "markdown", "csv", "tsv", "docx", "pdf", "odt", "ods", "odp", "xlsx", "xls",
@@ -71,6 +94,16 @@ pub struct Matches {
     page_hits: BTreeMap<usize, usize>,
 }
 
+impl Matches {
+    fn push(&mut self, preview: Preview) {
+        // Vec's first push would reserve four slots even for a single hit.
+        if self.previews.is_empty() {
+            self.previews.reserve_exact(1);
+        }
+        self.previews.push(preview);
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct ContentRule {
     pub(super) allow_name: bool,
@@ -88,6 +121,7 @@ impl ContentRule {
         fold: &Fold,
         model_dir: Option<&Path>,
         model_choice: &str,
+        policy: &local::policy::Policy,
         prior: &[Self],
     ) -> Result<Self, String> {
         let op = rule.op.as_str();
@@ -119,6 +153,7 @@ impl ContentRule {
                 prior.iter().find_map(|r| r.meaning.as_ref()),
                 op == "smart",
                 model_choice,
+                policy,
             )?;
             return Ok(Self {
                 allow_name,
@@ -244,6 +279,7 @@ impl Matcher {
             q.index_file.as_deref().and_then(Path::parent),
             &doc.text,
             &q.model,
+            &q.policy,
             cancel,
         )?;
         self.content_rules.push(ContentRule {
@@ -807,16 +843,19 @@ impl Document {
         passages: &[u8],
         requested: Option<usize>,
     ) -> Option<Option<Box<Matches>>> {
-        let mut offset = requested.unwrap_or_default();
+        let mut window = PreviewWindow {
+            skip: requested.unwrap_or_default(),
+            remaining: if requested.is_some() {
+                MATCH_PAGE_SIZE
+            } else {
+                1
+            },
+            page_map: requested.is_some() && self.locations.members.is_empty(),
+        };
         if self.locations.members.is_empty() {
-            return self.section().evaluate(
-                rules,
-                matcher,
-                cancel,
-                passages,
-                &mut offset,
-                requested.is_some(),
-            );
+            return self
+                .section()
+                .evaluate(rules, matcher, cancel, passages, &mut window);
         }
         // Every member is its own document. Neither phrases nor AND/NEAR
         // expressions can span unrelated files inside the same archive.
@@ -844,11 +883,12 @@ impl Document {
                 },
                 None => Vec::new(),
             };
-            let mut next_offset = offset;
-            if let Some(hits) =
-                section.evaluate(rules, matcher, cancel, &vectors, &mut next_offset, false)
+            // Hits from a member that fails another rule don't consume any
+            // part of the requested page, even when the page spans members.
+            let mut next_window = window;
+            if let Some(hits) = section.evaluate(rules, matcher, cancel, &vectors, &mut next_window)
             {
-                offset = next_offset;
+                window = next_window;
                 matched = true;
                 if let Some(hits) = hits {
                     combined.match_count += hits.match_count;
@@ -857,13 +897,9 @@ impl Document {
                         combined.similarity =
                             Some(combined.similarity.map_or(s, |prev| prev.max(s)));
                     }
-                    for mut hit in hits
-                        .previews
-                        .into_iter()
-                        .take(MAX_PREVIEWS - combined.previews.len())
-                    {
+                    for mut hit in hits.previews {
                         hit.location = format!("{} · {}", member.name, hit.location);
-                        combined.previews.push(hit);
+                        combined.push(hit);
                     }
                 }
             }
@@ -884,8 +920,7 @@ impl Section<'_> {
         matcher: &Matcher,
         cancel: &AtomicBool,
         passages: &[u8],
-        offset: &mut usize,
-        inspect: bool,
+        window: &mut PreviewWindow,
     ) -> Option<Option<Box<Matches>>> {
         let mut matched = false;
         let mut result = Matches::default();
@@ -901,13 +936,11 @@ impl Section<'_> {
                 matched = true;
                 result.match_count += 1;
                 result.similarity = Some(result.similarity.unwrap_or_default().max(score));
-                if *offset > 0 {
-                    *offset -= 1;
-                } else if result.previews.len() < MAX_PREVIEWS {
+                if window.take() {
                     let mut preview = self.excerpt(range);
                     preview.location =
                         format!("{reason} · {} · {:.0}%", preview.location, score * 100.);
-                    result.previews.push(preview);
+                    result.push(preview);
                 }
             } else if !matcher.any {
                 return None;
@@ -924,10 +957,11 @@ impl Section<'_> {
             }
             let fold = &matcher.fold;
             fold.with_text(self.text, regex, |haystack| {
-                let mut ranges = vec![];
+                let mut ranges = [const { 0..0 }; MATCH_PAGE_SIZE];
+                let mut recorded = 0;
                 let mut number = result.match_count;
                 let mut starts = Vec::new();
-                if inspect && self.locations.page_starts.len() > 1 {
+                if window.page_map && self.locations.page_starts.len() > 1 {
                     // Convert only page boundaries, in one pass even when
                     // folding changes byte offsets in a multilingual PDF.
                     let mut last = 0;
@@ -953,10 +987,9 @@ impl Section<'_> {
                         result.page_hits.entry(page).or_insert(number);
                     }
                     number += 1;
-                    if *offset > 0 {
-                        *offset -= 1;
-                    } else if ranges.len() < MAX_PREVIEWS {
-                        ranges.push(span);
+                    if window.take() {
+                        ranges[recorded] = span;
+                        recorded += 1;
                     }
                 };
                 for rule in rules
@@ -1003,16 +1036,14 @@ impl Section<'_> {
                         }
                     }
                 }
-                if !ranges.is_empty() {
+                if recorded > 0 {
+                    let ranges = &mut ranges[..recorded];
                     if self.text != haystack && (!self.text.is_ascii() || !haystack.is_ascii()) {
-                        map_to_original(self.text, &mut ranges, fold, regex);
+                        map_to_original(self.text, ranges, fold, regex);
                     }
                     for range in ranges {
-                        if result.previews.len() == MAX_PREVIEWS {
-                            break;
-                        }
                         if self.text.get(range.clone()).is_some_and(|s| !s.is_empty()) {
-                            result.previews.push(self.excerpt(range));
+                            result.push(self.excerpt(range.clone()));
                         }
                     }
                 }
