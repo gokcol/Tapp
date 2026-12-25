@@ -54,17 +54,18 @@ export function FileIcon({ file }: { file: FileRow }) {
 type ActionProps = { file: FileRow; actions: FileActions; group?: 'primary' | 'secondary' };
 
 export function ResultActions({ file, actions, group }: ActionProps) {
+  const item = group ? {} : { role: 'menuitem', tabIndex: -1 };
   return <div className={`file-actions file-actions-${group || 'all'}`}>
     {group !== 'secondary' && <>
-      <button onClick={() => actions.onOpen(file.path)}><ExternalLink />Open</button>
-      <button onClick={() => actions.onReveal(file.path)}><FolderOpen />{actions.revealLabel}</button>
+      <button {...item} onClick={() => actions.onOpen(file.path)}><ExternalLink />Open</button>
+      <button {...item} onClick={() => actions.onReveal(file.path)}><FolderOpen />{actions.revealLabel}</button>
     </>}
     {group !== 'primary' && <>
-      <button onClick={() => actions.onCopy(file.path)}><Copy />Copy path</button>
-      <button onClick={() => actions.onCopy(file.name)}><Copy />Copy name</button>
-      <button onClick={() => actions.onUseFolder(file)}><Search />Use as search folder</button>
-      <button onClick={() => actions.onFavoriteFolder(file)}><Star />Favorite folder</button>
-      <button title="Hide this result without changing the file" onClick={() => actions.onRemove(file)}><ListMinus />Remove from results</button>
+      <button {...item} onClick={() => actions.onCopy(file.path)}><Copy />Copy path</button>
+      <button {...item} onClick={() => actions.onCopy(file.name)}><Copy />Copy name</button>
+      <button {...item} onClick={() => actions.onUseFolder(file)}><Search />Use as search folder</button>
+      <button {...item} onClick={() => actions.onFavoriteFolder(file)}><Star />Favorite folder</button>
+      <button {...item} title="Hide this result without changing the file" onClick={() => actions.onRemove(file)}><ListMinus />Remove from results</button>
     </>}
   </div>;
 }

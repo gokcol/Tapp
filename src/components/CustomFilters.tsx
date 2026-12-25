@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { ListFilter, X } from 'lucide-react';
+import { ListFilter, Trash2 } from 'lucide-react';
 import { CustomFilter, intervalAt, isBound, nameKey, resolveRule } from '../filterRules';
-import { SearchDialog } from './SearchTools';
+import { DeleteSavedDialog, SearchDialog } from './SearchTools';
 import { SidebarGroup } from './FolderLocations';
 import { summary } from './RuleEditor';
 
@@ -52,7 +52,7 @@ export function CustomFilters({ filters, onApply, onRemove }: {
         <ListFilter /><span>{filter.name}</span>
       </button>
       <button className="icon-only hover-action" aria-label={'Remove filter ' + filter.name}
-        title="Remove custom filter" onClick={() => onRemove(filter)}><X /></button>
+        title="Remove custom filter" aria-haspopup="dialog" onClick={() => onRemove(filter)}><Trash2 /></button>
     </div>)}
   </SidebarGroup>;
 }
@@ -72,7 +72,7 @@ export function FilterDialog({ state, current, filters, onSave, onClose, onApply
         event.preventDefault();
         if (name.trim() && !duplicate) onSave(name.trim());
       }}>
-        <label>Filter name<input value={name} required maxLength={100} placeholder="e.g. Large PDFs"
+        <label>Filter name<input data-dialog-focus value={name} required maxLength={100} placeholder="e.g. Large PDFs"
           onChange={event => setName(event.target.value)} /></label>
         <p>Reuse these rules and options in any folder.</p>
         <Preview filter={current} />
@@ -89,13 +89,7 @@ export function FilterDialog({ state, current, filters, onSave, onClose, onApply
 
   const { filter } = state;
   if (state.type === 'delete') {
-    return <SearchDialog title="Delete custom filter?" onClose={onClose}>
-      <p>Remove “{filter.name}” from your custom filters? Your current search will stay as it is.</p>
-      <div className="dialog-actions">
-        {cancel}
-        <button className="stop" onClick={() => onDelete(filter)}>Delete filter</button>
-      </div>
-    </SearchDialog>;
+    return <DeleteSavedDialog kind="custom filter" name={filter.name} onClose={onClose} onDelete={() => onDelete(filter)} />;
   }
 
   return <SearchDialog title={'Apply “' + filter.name + '”'} onClose={onClose}>

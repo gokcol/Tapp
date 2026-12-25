@@ -71,8 +71,8 @@ function FileMenu({ menu, actions, onClose }: {
   }, [onClose]);
 
   const navigate = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
+    if (e.key === 'Escape' || e.key === 'Tab') {
+      if (e.key === 'Escape') e.preventDefault();
       e.stopPropagation();
       onClose(true);
       return;
@@ -87,7 +87,7 @@ function FileMenu({ menu, actions, onClose }: {
   };
 
   return (
-    <div ref={menuRef} className="context-menu" role="dialog" aria-label="File actions"
+    <div ref={menuRef} className="context-menu" role="menu" aria-label="File actions"
       onKeyDown={navigate}
       onClick={e => {
         // An action such as “Use as search folder” may already have moved focus to the query.
@@ -236,7 +236,7 @@ export const ResultsList = React.memo(function ResultsList({
                     </button>
                     <button className="row-actions" aria-label={`Actions for result ${first + i + 1}`}
                       title="File actions (Shift+F10)" tabIndex={active ? 0 : -1}
-                      aria-haspopup="dialog" aria-expanded={menu?.file.path === r.path}
+                      aria-haspopup="menu" aria-expanded={menu?.file.path === r.path}
                       onClick={e => {
                         const rect = e.currentTarget.getBoundingClientRect();
                         showMenu(r, { x: rect.left, y: rect.bottom });

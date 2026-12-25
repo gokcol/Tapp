@@ -1,5 +1,5 @@
 import React from 'react';
-import { Bookmark, BookmarkPlus, ChevronDown, SquarePen, Settings, X } from 'lucide-react';
+import { Bookmark, BookmarkPlus, ChevronDown, SquarePen, Settings, Trash2 } from 'lucide-react';
 import appIcon from '../../src-tauri/icons/128x128.png';
 import { SidebarGroup, type FolderControls } from './FolderLocations';
 import { FolderChips, LocationPicker } from './LocationPicker';
@@ -35,7 +35,7 @@ export function SavedItems({ library, close }: { library: Library; close?: () =>
           <Bookmark /><span>{search.name}</span>
         </button>
         <button className="icon-only hover-action" aria-label={'Remove saved search ' + search.name}
-          title="Remove saved search" onClick={() => { close?.(); onRemove(index); }}><X /></button>
+          title="Remove saved search" aria-haspopup="dialog" onClick={() => { close?.(); onRemove(index); }}><Trash2 /></button>
       </div>)}
     </SidebarGroup>}
     <CustomFilters filters={filters} onApply={item => { close?.(); onApply(item); }}
@@ -68,7 +68,7 @@ export function WorkspaceBar({ sidebar, controls, library, busy, onNew, onSave, 
         <button className="saved-toggle" aria-label="Saved searches" title="Saved searches and custom filters"
           {...toggle}><Bookmark /><span className="toolbar-label">Saved searches</span><ChevronDown /></button>
         {open && <div className="saved-menu" role="group" aria-label="Search library" {...panel}>
-          <button className="save-search" onClick={() => { close(); onSave(); }} disabled={!controls.roots.length}>
+          <button className="save-search" aria-haspopup="dialog" onClick={() => { close(); onSave(); }} disabled={!controls.roots.length}>
             <BookmarkPlus />Save search
           </button>
           {!library.saved.length && <p>Save a search to reuse its folders and rules.</p>}

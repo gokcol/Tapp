@@ -1,6 +1,8 @@
-# Tapp Find 2.0.0
+# Tapp Find 2.0.1
 
 **File & Content Search**
+
+[Version 2.0.1](docs/release-2.0.1.md) improves Smart Search for dates and file sizes, keeps dialog controls within reach and protects per-folder indexing preferences.
 
 [Version 2.0.0](docs/release-2.0.0.md) adds **Explore**. Ask questions about selected files, read summaries with citations, compare versions and spot duplicate files. All four tools work offline without an extra model download.
 
@@ -94,6 +96,8 @@ Use explicit operators between terms. `NEAR/n` accepts two words or quoted phras
 
 Choose **Smart** and type `PDFs about security audits in Germany during the last two years`. Tapp Find shows editable rules for the topic, extension and modification window. The date checks the file timestamp. Germany is part of the topic, so a result can mention a different country. Use **Content** or a separate required text rule when a particular word must appear.
 
+For a file-only search, try `Show me PDF files created in 2024 and larger than 1 MB`. Smart checks the extension, local creation date and size without reading the document text. One MB is 1,000,000 bytes. The year stays fixed when you save the filter. A year in a topic such as `reports about inflation in 2024` stays part of the topic unless you specify a timestamp such as `created in 2024` or `modified in 2024`.
+
 The parser recognizes one format, one explicit size comparison and one date window in English, German, French, Spanish and Turkish. Set the search language to match the request. Double quotes protect topic text from interpretation. Saved searches recalculate relative periods when run. You can also choose **Smart** in **Search within results**.
 
 - Without a model, Smart ranks nearby terms and recognizes common equivalents across the five languages. The built-in dictionary covers 32 groups, including travel, invoices, security audits and some country names. Other topics depend on the actual words.
@@ -148,7 +152,7 @@ Build a set of rules, open **Rules → Save as filter**, and give it a name. For
 
 Select it from **Add filter** or **Saved searches → Custom filters**. When rules are already present, choose **Add to rules** to combine them or **Replace rules** to start with the saved set. The filter's match mode and search options apply to the whole set. Your folders, language and preferred search mode stay the same. Review the rules and press **Enter** to search.
 
-Edits affect only the current search. To update a filter, save it under the same name and confirm **Replace filter**. Use **×** beside its name under **Saved searches → Custom filters** to remove it.
+Edits affect only the current search. To update a filter, save it under the same name and confirm **Replace filter**. To remove a filter or saved search, open **Saved searches**, click the trash button next to its name and confirm **Delete filter** or **Delete search**. Your files and current search stay unchanged.
 
 ### Search options
 
@@ -184,7 +188,13 @@ Results appear as the search runs. Select a file for details or double-click to 
 | Cmd/Ctrl+Enter on a result | Reveal in the file manager |
 | Cmd/Ctrl+C on a result | Copy its path |
 | Shift+F10 | Show file actions |
-| Escape | Dismiss a menu, clear the focused result filter or stop a running search |
+| Escape | Close the active dialog, dismiss a menu, clear the focused result filter or stop a running search |
+
+### Dialog controls
+
+Use **×**, **Escape** or **Cancel** to discard pending edits. **Apply** saves settings and closes the dialog. **Save** stores a search or filter. Use **Close** to leave **Explore files**.
+
+In **Index & OCR**, folder actions and model imports take effect immediately. Clearing, rebuilding or removing index data asks for confirmation first. Choose **Keep index** to return to settings without changing the index. Cancelling settings cannot undo a confirmed action.
 
 ## Appearance
 
@@ -211,6 +221,8 @@ npm run tauri build
 ```
 
 GitHub Actions builds Windows NSIS installers and Linux AppImages/deb packages. Mac release builds are Developer ID signed and notarized locally without exporting signing credentials.
+
+`npm test` checks window controls, dialog actions and cancellation. With Playwright and its browsers installed, run `node scripts/test-dialogs.browser.mjs chromium` and `node scripts/test-dialogs.browser.mjs webkit` to check keyboard focus and button visibility at the minimum window size with extra-large text. These tests use sample data and simulated desktop services.
 
 Run `cargo test --release --manifest-path src-tauri/Cargo.toml benchmark_documents -- --ignored --nocapture` to measure first-result and total scan times. The benchmark creates temporary synthetic PDFs and multilingual text files, checks result counts and reports median timings across five runs. It excludes setup and UI rendering. Substitute `benchmark_local_index` to compare direct search, first indexing, repeated searches and Local mode. See [performance measurements](docs/ARCHITECTURE.md#repeating-the-measurements) for the 100,000 and 1,000,000 file benchmarks. Run `python3 scripts/check-document-formats.py` for the optional desktop reader and OCR checks.
 

@@ -12,9 +12,46 @@ const { chromium } = await import(pathToFileURL(resolve(modulePath)).href);
 await mkdir(output, { recursive: true });
 const fixture = join(process.env.RUNNER_TEMP, 'Tapp Find sample files');
 await mkdir(fixture, { recursive: true });
-for (const name of ['Project notes.txt', 'Meeting notes.txt', 'Araştırma notları.txt', 'Annual report.pdf', 'Travel itinerary.pdf', 'Budget.csv']) {
-  await writeFile(join(fixture, name), 'Synthetic metadata-search fixture.\n');
+// These files also appear in the public Store screenshots. Use real, searchable
+// samples so a content scan sees the same documents as a filename search.
+function samplePdf(line) {
+  assert.match(line, /^[a-zA-Z0-9 .,:-]+$/); // ASCII byte offsets and plain PDF string literals
+  const stream = 'BT /F1 12 Tf 48 740 Td (' + line + ') Tj ET\n';
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    '<< /Length ' + stream.length + ' >>\nstream\n' + stream + 'endstream',
+  ];
+  let pdf = '%PDF-1.4\n';
+  const entries = ['0000000000 65535 f '];
+  for (const [i, object] of objects.entries()) {
+    entries.push(String(pdf.length).padStart(10, '0') + ' 00000 n ');
+    pdf += (i + 1) + ' 0 obj\n' + object + '\nendobj\n';
+  }
+  return pdf + 'xref\n0 ' + entries.length + '\n' + entries.join('\n') +
+    '\ntrailer\n<< /Root 1 0 R /Size ' + entries.length + ' >>\nstartxref\n' + pdf.length + '\n%%EOF\n';
 }
+const samples = {
+  'Project notes.txt': [
+    'Design review',
+    'Use an amber lantern for the opening scene.',
+    'Review the production schedule with the lighting team on Tuesday.',
+    'Review stage plan.',
+    'Review costume sketches.',
+    'Review the sound cues.',
+    'Review call sheet.',
+    'Review invitations.',
+    'Review running order.',
+  ].join('\r\n'),
+  'Meeting notes.txt': 'Studio meeting\r\nThe production schedule now includes a second rehearsal on Friday.',
+  'Araştırma notları.txt': 'Sahne tasarımı için renk örnekleri ve ışık notları.',
+  'Annual report.pdf': samplePdf('Annual report: A shorter production schedule kept the studio within budget.'),
+  'Travel itinerary.pdf': samplePdf('Travel itinerary: The crew arrives in Madrid on Monday. See the production schedule.'),
+  'Budget.csv': 'Item,Notes,Cost\r\nStudio rental,Confirmed in the production schedule,2400\r\nLighting,Extra rehearsal,450',
+};
+for (const [name, data] of Object.entries(samples)) await writeFile(join(fixture, name), data);
 const delay = ms => new Promise(r => setTimeout(r, ms));
 let browser, pid, page;
 try {
@@ -71,7 +108,7 @@ try {
   await report.click();
   await page.screenshot({path:join(output, '01-file-search.png')});
   await report.click({button:'right'});
-  const actions = page.getByRole('dialog', {name:'File actions'});
+  const actions = page.getByRole('menu', {name:'File actions'});
   await actions.waitFor();
   await page.screenshot({path:join(output, '03-file-actions.png')});
   await page.keyboard.press('Escape');
@@ -113,7 +150,8 @@ try {
     await appearance.waitFor();
   }
   async function closeAppearance(action, toolbar, density) {
-    await appearanceButton(action).click();
+    if (action === 'Escape') await page.keyboard.press('Escape');
+    else await appearanceButton(action).click();
     await appearance.waitFor({state:'hidden'});
     await page.locator(`html[data-toolbar="${toolbar}"][data-density="${density}"]`).waitFor({state:'attached'});
   }
@@ -124,20 +162,18 @@ try {
   await appearanceButton('Minimal').click();
   await selectedPreset('Minimal');
   await closeAppearance('Apply', 'icons', 'compact');
-  // Reopening after Cancel must still show the last applied preset.
-  for (const [action, toolbar, density] of [['Cancel', 'icons', 'compact'], ['Apply', 'labels', 'comfortable']]) {
+  // Each dismissal must discard the preview and preserve the last applied preset.
+  for (const action of ['Close', 'Escape', 'Cancel', 'Apply']) {
     await openAppearance();
     await selectedPreset('Minimal');
     await appearanceButton('Restore defaults').click();
     await selectedPreset('Classic');
-    await closeAppearance(action, toolbar, density);
+    if (action === 'Apply') await closeAppearance(action, 'labels', 'comfortable');
+    else await closeAppearance(action, 'icons', 'compact');
   }
 
   assert.equal(await page.locator('#sidebar').count(), 0);
-  // The phrase exists only inside this file. Run after the metadata and
-  // screenshot checks so their fixture sizes and search state stay unchanged.
   const phrase = 'amber lantern';
-  await writeFile(join(fixture, 'Project notes.txt'), 'Design review\r\nUse an amber lantern for the opening scene.\r\n' + 'Review\r\n'.repeat(7));
   await page.getByRole('button', {name:'Clear all', exact:true}).click();
   await page.getByRole('combobox', {name:'Search scope', exact:true}).selectOption('content');
   const indexSettings = page.getByRole('button', { name: 'Index and OCR settings' });
@@ -166,6 +202,12 @@ try {
   assert.equal(await matches.locator('.preview-location').textContent(), 'Line 2');
   assert.equal(await matches.locator('.match-excerpt mark').textContent(), phrase);
   assert.match(await matches.locator('.match-excerpt').textContent(), /for the opening scene/);
+  await query.fill('production schedule');
+  await query.press('Enter');
+  await status.filter({hasText:/Finished · 5 matches/}).waitFor();
+  await note.click();
+  await matches.locator('.match-excerpt mark').filter({hasText:'production schedule'}).waitFor();
+  await page.screenshot({path:join(output, '04-content-search.png'), animations:'disabled'});
   await query.fill('opening scene');
   await query.press('Enter');
   await status.filter({hasText:/Finished · 1 match.*[1-9]\d* reused/}).waitFor();
@@ -206,6 +248,7 @@ try {
   await explore.getByLabel('Your question').fill('What is used for the opening scene?');
   await explore.getByRole('button', {name:'Ask question'}).click();
   await explore.locator('.quote').filter({hasText:'amber lantern'}).locator('.citation').filter({hasText:'Line 2'}).waitFor();
+  await page.screenshot({path:join(output, '05-explore-ask.png'), animations:'disabled'});
   await explore.getByRole('button', {name:'Close',exact:true}).click();
   await indexSettings.click();
   await page.getByRole('button', {name: 'Clear entire index'}).click();

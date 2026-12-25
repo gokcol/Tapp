@@ -116,3 +116,44 @@ test('Smart supports imported shortcuts and falls back safely on incompatible le
   assert.deepEqual(parseSmart('', 'it', now, empty).rules, []);
   assert.deepEqual(parseSmart('Roma settimana scorsa', 'it', now, empty).rules, [topic('Roma'), within('7 days')]);
 });
+
+const overMB = { field: 'size', op: 'greater', value: '1000000' };
+const calendarYear = (year, field = 'created') => [
+  { field, op: 'after', value: String(new Date(year, 0, 1).getTime() - 1) },
+  { field, op: 'before', value: String(new Date(year + 1, 0, 1).getTime()) },
+];
+
+test('Smart extracts the entire PDF request including explicit size, fixed year and conversational wording', () => {
+  for (const text of [
+    'show me pdf files which were created in 2024 and size is greated than 1 MB',
+    'Show me PDF files which were created in 2024 and size is greater than 1 MB.',
+    'PDFs created in 2024 and larger than 1MB',
+    'Find all PDF files with a size greater than 1 MB and created in 2024',
+    'PDFs created in 2024 and size>1MB',
+    'PDF files that were created in the year 2024, and whose size is over 1 MB',
+  ]) {
+    assert.deepEqual(parseSmart(text), { rules: [pdf, overMB, ...calendarYear(2024)], range: undefined }, text);
+  }
+});
+
+test('Smart recognizes creation years and size comparisons in each built-in language', () => {
+  for (const [lang, text] of [
+    ['de', 'PDF-Dateien im Jahr 2024 erstellt und größer als 1 MB'],
+    ['fr', 'Fichiers PDF créés en 2024 et de plus de 1 Mo'],
+    ['es', 'Archivos PDF creados en 2024 y de más de 1 MB'],
+    ['tr', '2024 yılında oluşturulan ve 1 MB’den büyük PDF dosyalarını göster'],
+  ]) assert.deepEqual(smart(text, lang), [pdf, overMB, ...calendarYear(2024)], text);
+});
+
+test('Smart keeps quoted criteria, topic years and conjunctions literal while recognizing timestamp fields', () => {
+  assert.deepEqual(smart('PDFs about research and development in 2024'),
+    [topic('research and development in 2024'), pdf]);
+  assert.deepEqual(smart('PDFs about "created in 2024 and size is greater than 1 MB"'),
+    [topic('created in 2024 and size is greater than 1 MB'), pdf]);
+  assert.deepEqual(smart('PDFs about travel modified in 2024'),
+    [topic('travel'), pdf, ...calendarYear(2024, 'modified')]);
+  assert.deepEqual(smart('Find files created in 2024'), calendarYear(2024));
+  assert.deepEqual(smart('PDF files created in 2024-06-12'), [topic('created in 2024-06-12'), pdf]);
+  assert.deepEqual(smart('PDF files which were created last week and size is under 1 MB'),
+    [pdf, { field: 'size', op: 'less', value: '1000000' }, within('7 days', 'created')]);
+});

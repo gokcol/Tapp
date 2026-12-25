@@ -19,14 +19,15 @@ const calls = [];
 Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
   writeText: async text => calls.push({ command: 'copy', text }),
 } });
-let nextExcerpts, nextReport, discoveryProgress;
-let receiveUpdate, revealError, chosenFolders, dialogError, locations, searchStart;
+let nextExcerpts, nextReport, discoveryProgress, indexRequest;
+let receiveUpdate, revealError, chosenFolders, exportPath, dialogError, locations, searchStart;
 const { AppLayout } = loadComponents(fileURLToPath(new URL('../src/components/AppLayout.tsx', import.meta.url)), {
   '@tauri-apps/api/core': { invoke: async (command, args) => {
     calls.push({ command, args });
     if (command === 'document_tools') return { languages: ['eng', 'tur'], pdf: true };
     if (command === 'model_packs') return { compact: true, precision: false };
     if (command === 'import_model') return 'precision';
+    if (command === 'manage_index') return indexRequest;
     if (command === 'discover') return nextReport;
     if (command === 'match_page') return nextExcerpts;
     if (command === 'home') return '/sample';
@@ -43,7 +44,7 @@ const { AppLayout } = loadComponents(fileURLToPath(new URL('../src/components/Ap
   } },
   '@tauri-apps/plugin-dialog': {
     open: async () => { if (dialogError) throw Error(dialogError); return chosenFolders; },
-    save: async () => '/sample/results.csv',
+    save: async () => exportPath,
   },
   '@tauri-apps/plugin-opener': { revealItemInDir: async path => {
     calls.push({ command: 'reveal', path });
@@ -62,11 +63,12 @@ async function unmount() {
   container.remove();
 }
 beforeEach(async () => {
-  nextExcerpts = nextReport = undefined;
+  nextExcerpts = nextReport = indexRequest = undefined;
   localStorage.clear();
   calls.length = 0;
   revealError = undefined;
   chosenFolders = ['/sample'];
+  exportPath = '/sample/results.csv';
   locations = undefined;
   searchStart = undefined;
   dialogError = undefined;
@@ -209,6 +211,29 @@ test('cancelled and failed folder dialogs preserve the current search location',
   assert.deepEqual(lastSearch().query.roots, ['/sample']);
 });
 
+test('cancelling favorite, import and export pickers leaves settings, files and results alone', async () => {
+  await enableSidebar();
+  await click(button('Search'));
+  await results([makeRow(1)]);
+  const before = { ...localStorage };
+  chosenFolders = exportPath = null;
+  await click(button('Add favorite…'));
+  await click(button('Export'));
+  const language = container.querySelector('[aria-label="Import language pack"]');
+  await act(async () => language.dispatchEvent(new Event('change', { bubbles: true })));
+  await click(button('Index and OCR settings'));
+  const modal = container.querySelector('dialog[open]');
+  await change(modal.querySelector('[aria-label="OCR language"]'), 'tur');
+  await click(button('Import model…'));
+  assert.equal(modal.querySelector('[aria-label="OCR language"]').value, 'tur');
+  assert.equal(modal.getAttribute('aria-busy'), 'false');
+  assert.ok(!button('Cancel', modal).disabled && !button('Apply', modal).disabled);
+  await click(button('Cancel', modal));
+  assert.deepEqual({ ...localStorage }, before);
+  assert.equal(container.querySelectorAll('.row').length, 1);
+  assert.ok(!calls.some(c => ['export_csv', 'import_model'].includes(c.command)));
+});
+
 test('invalid persisted folder data falls back without breaking startup', async () => {
   await unmount();
   localStorage.setItem('myfind-roots', '{');
@@ -264,6 +289,8 @@ test('keyboard actions target the selected file and Escape returns focus from it
   assert.deepEqual(calls.at(-1), { command: 'copy', text: '/sample/file-2.pdf' });
   await press(selected, 'F10', { shiftKey: true });
   const menu = container.querySelector('[aria-label="File actions"]');
+  assert.equal(menu.getAttribute('role'), 'menu');
+  assert.equal(menu.querySelectorAll('[role=menuitem]').length, menu.querySelectorAll('button').length);
   assert.equal(document.activeElement, button('Open', menu));
   await press(document.activeElement, 'ArrowDown');
   assert.equal(document.activeElement, button('Reveal in folder', menu));
@@ -1542,7 +1569,7 @@ test('automatic indexing is opt-in, can be paused and removed by folder', async 
   assert.deepEqual(actions().at(-1).refresh, ['/sample']);
   await click(button('Remove from index /sample'));
   assert.deepEqual(actions().at(-1).forget, []);
-  await click(button('Remove from index /sample'));
+  await click(button('Confirm removal'));
   assert.deepEqual(actions().at(-1).forget, ['/sample']);
   assert.deepEqual(JSON.parse(localStorage.getItem('tapp-index-folders')), []);
 });
@@ -1615,6 +1642,9 @@ test('saved searches menu supports keyboard dismissal and removal with the sideb
   assert.ok(document.activeElement === toggle);
   assert.equal(container.querySelector('.saved-menu'), null);
   await libraryAction('Remove saved search Old photos');
+  assert.equal(document.activeElement, button('Cancel'));
+  assert.equal(JSON.parse(localStorage.getItem('myfind-saved')).length, 1);
+  await click(button('Delete search'));
   assert.deepEqual(JSON.parse(localStorage.getItem('myfind-saved')), []);
   assert.equal(searches().length, 0);
 });
@@ -1685,7 +1715,7 @@ test('index controls persist across launches and require confirmation for rebuil
   assert.equal(container.querySelector('.index-options select').value, '1');
   await click(button('Rebuild /sample'));
   assert.equal(actions().length, 1);
-  await click(button('Rebuild /sample'));
+  await click(button('Confirm rebuild'));
   assert.deepEqual(actions()[1], { watch: [], refresh: ['/sample'], forget: ['/sample'], policy: actions()[0].policy });
   await click(button('Cancel'));
   await change(queryInput(), 'hello');
@@ -1908,4 +1938,190 @@ test('Explore bounds the file picker and discards late results after stopping or
   assert.equal(calls.filter(c => c.command === 'cancel').at(-1).args.id, requests().at(-1).id);
   await act(async () => resolve(report({})));
   assert.equal(container.querySelector('.explore'), null);
+});
+
+test('Smart detects a conflicting empty extension then searches the full year using only file metadata', async () => {
+  await change(queryScope(), 'smart');
+  const text = 'show me pdf files which were created in 2024 and size is greated than 1 MB';
+  await change(queryInput(), text);
+  await click(button('Rules (4)'));
+  await click(button('Add rule'));
+  await change(ruleControl('Attribute', 5), 'extension');
+  assert.equal(ruleControl('Value', 5).placeholder, 'No extension');
+  await press(queryInput(), 'Enter');
+  assert.equal(searches().length, 0);
+  assert.match(container.querySelector('footer').textContent, /Rule 5 requires no extension/);
+  await click(button('Remove rule', container.querySelector('[aria-label="Rule 5"]')));
+  await press(queryInput(), 'Enter');
+  const { query } = lastSearch();
+  assert.equal(query.any, false);
+  assert.equal(query.mode, 'hybrid');
+  assert.deepEqual(query.rules, [
+    { field: 'extension', op: 'equals', value: 'pdf' },
+    { field: 'size', op: 'greater', value: '1000000' },
+    { field: 'created', op: 'after', value: String(new Date(2024, 0, 1).getTime() - 1) },
+    { field: 'created', op: 'before', value: String(new Date(2025, 0, 1).getTime()) },
+  ]);
+  assert.equal(queryInput().value, text);
+  await results([]);
+  assert.doesNotMatch(container.querySelector('.empty-state').textContent, /OCR/);
+});
+
+test('Match any still supports a PDF or an extensionless item', async () => {
+  await change(queryScope(), 'smart');
+  await change(queryInput(), 'PDFs');
+  await click(button('Rules (1)'));
+  await click(button('Add rule'));
+  await change(ruleControl('Attribute', 2), 'extension');
+  await change(container.querySelector('[aria-label="Match rules"]'), 'any');
+  await press(queryInput(), 'Enter');
+  assert.equal(lastSearch().query.any, true);
+  assert.deepEqual(lastSearch().query.rules, [
+    { field: 'extension', op: 'equals', value: 'pdf' },
+    { field: 'extension', op: 'equals', value: '' },
+  ]);
+});
+
+test('the desktop workspace keeps the native title bar, close, minimize and zoom controls enabled', () => {
+  const { windows } = JSON.parse(readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url))).app;
+  assert.ok(windows.length);
+  for (const workspace of windows) {
+    assert.ok(workspace.title?.trim());
+    for (const key of ['decorations', 'closable', 'minimizable', 'maximizable', 'resizable']) {
+      assert.equal(workspace[key], true, workspace.title + ' needs ' + key);
+    }
+    assert.notEqual(workspace.hiddenTitle, true);
+  }
+});
+
+async function nativeCancel(dialog) {
+  // Browsers dispatch cancel for Escape. jsdom has no native keyboard handling for <dialog>.
+  const event = new Event('cancel', { cancelable: true });
+  await act(async () => dialog.dispatchEvent(event));
+  return event.defaultPrevented;
+}
+
+test('every modal has a title, accessible X, safe initial focus and explicit task actions', async () => {
+  await change(queryInput(), 'PDF files');
+  await saveFilter('Invoices');
+  await libraryAction('Save search');
+  await change(container.querySelector('dialog input'), 'Reports');
+  await click(button('Save'));
+  await click(button('Search'));
+  await results([makeRow(1)]);
+  await click(container.querySelector('.row'));
+  const snapshot = () => JSON.stringify([localStorage, queryInput().value, searches().length,
+    container.querySelector('.row.selected')?.title, container.querySelector('.chips')?.textContent]);
+  const direct = name => async () => { button(name).focus(); await click(button(name)); };
+  const library = name => () => libraryAction(name);
+  for (const [title, open, actions, focus] of [
+    ['Appearance', direct('Appearance settings'), ['Cancel', 'Apply']],
+    ['Index & OCR', direct('Index and OCR settings'), ['Cancel', 'Apply']],
+    ['Save search', library('Save search'), ['Cancel', 'Save'], 'input'],
+    ['Save as filter', direct('Save as filter'), ['Cancel', 'Save'], 'input'],
+    ['Apply “Invoices”', library('Invoices'), ['Cancel', 'Replace rules', 'Add to rules']],
+    ['Delete custom filter?', library('Remove filter Invoices'), ['Cancel', 'Delete filter'], 'Cancel'],
+    ['Delete saved search?', library('Remove saved search Reports'), ['Cancel', 'Delete search'], 'Cancel'],
+    ['Search within results', direct('Search within results'), ['Cancel', 'Search results'], 'input'],
+    ['Explore files', direct('Explore files'), ['Summarize']],
+  ]) {
+    for (const dismiss of ['Close', 'Escape', ...actions.filter(name => name === 'Cancel')]) {
+      const before = snapshot();
+      await open();
+      const modal = container.querySelector('dialog[open]');
+      assert.ok(modal, title);
+      assert.equal(document.getElementById(modal.getAttribute('aria-labelledby')).textContent, title);
+      const close = button('Close', modal);
+      assert.ok(close.querySelector('svg') && !close.disabled);
+      assert.equal(close.type, 'button');
+      assert.ok(modal.contains(document.activeElement), title);
+      for (const label of actions) button(label, modal);
+      if (focus === 'Cancel') assert.equal(document.activeElement, button('Cancel', modal));
+      if (focus === 'input') {
+        assert.equal(document.activeElement, modal.querySelector('input'));
+        await change(document.activeElement, 'changed draft');
+      }
+      if (title === 'Appearance') await click(button('Dark', modal));
+      if (title === 'Index & OCR') await click(modal.querySelector('[aria-label="Local index"]'));
+      if (dismiss === 'Escape') await nativeCancel(modal);
+      else await click(button(dismiss, modal));
+      assert.ok(!modal.isConnected, title + ' ' + dismiss);
+      assert.equal(snapshot(), before, title + ' changed the workspace on ' + dismiss);
+      assert.ok(document.activeElement !== document.body, title + ' lost focus');
+    }
+  }
+});
+
+test('Index & OCR prevents a second commit or late dismissal, and failed Apply can be retried', async () => {
+  let fail;
+  indexRequest = new Promise((_, reject) => { fail = reject; });
+  await click(button('Index and OCR settings'));
+  const modal = container.querySelector('dialog[open]');
+  const toggle = modal.querySelector('[aria-label="Local index"]');
+  await click(toggle);
+  await change(modal.querySelector('[aria-label="Search as you type"]'), '400');
+  button('Apply', modal).focus();
+  await click(button('Apply'));
+  assert.equal(modal.getAttribute('aria-busy'), 'true');
+  assert.ok(toggle.matches(':disabled'));
+  for (const name of ['Apply', 'Cancel', 'Close']) {
+    assert.ok(button(name, modal).disabled);
+    await click(button(name, modal));
+  }
+  assert.ok(await nativeCancel(modal));
+  assert.ok(modal.isConnected);
+  assert.equal(calls.filter(c => c.command === 'manage_index').length, 1);
+  await act(async () => fail(Error('Folder is unavailable')));
+  assert.match(modal.querySelector('[role=alert]').textContent, /Folder is unavailable/);
+  assert.equal(localStorage.getItem('tapp-performance'), null);
+  assert.equal(localStorage.getItem('tapp-index-folders'), null);
+  assert.ok(toggle.checked && !button('Apply', modal).disabled && !button('Close', modal).disabled);
+  assert.equal(document.activeElement, button('Apply', modal));
+  indexRequest = undefined;
+  await click(button('Apply', modal));
+  assert.ok(!modal.isConnected);
+  assert.deepEqual(JSON.parse(localStorage.getItem('tapp-index-folders')), ['/sample']);
+  assert.equal(JSON.parse(localStorage.getItem('tapp-performance')).live, 400);
+});
+
+test('unrelated Index & OCR changes preserve partial indexing and mixed folder watches', async () => {
+  for (const indexed of [['/a'], ['/a', '/b']]) {
+    await unmount();
+    localStorage.setItem('myfind-roots', JSON.stringify(['/a', '/b']));
+    localStorage.setItem('tapp-index-folders', JSON.stringify(indexed));
+    localStorage.setItem('tapp-watch-folders', JSON.stringify(['/a']));
+    await mount();
+    const updates = () => calls.filter(c => c.command === 'manage_index').length;
+    const startup = updates();
+    await click(button('Index and OCR settings'));
+    const name = indexed.length === 1 ? 'Local index' : 'Update automatically';
+    assert.equal(container.querySelector('[aria-label="' + name + '"]').indeterminate, true);
+    await change(container.querySelector('[aria-label="OCR language"]'), 'tur');
+    await click(button('Apply'));
+    assert.equal(updates(), startup);
+    assert.deepEqual(JSON.parse(localStorage.getItem('tapp-watch-folders')), ['/a']);
+    assert.deepEqual(JSON.parse(localStorage.getItem('tapp-index-folders')), indexed);
+  }
+  await click(button('Index and OCR settings'));
+  await click(container.querySelector('[aria-label="Update automatically"]'));
+  await click(button('Apply'));
+  assert.deepEqual(JSON.parse(localStorage.getItem('tapp-watch-folders')), ['/a', '/b']);
+});
+
+test('index deletion, removal and rebuild offer a safe choice before any change', async () => {
+  await click(button('Index and OCR settings'));
+  await click(container.querySelector('[aria-label="Local index"]'));
+  await click(button('Apply'));
+  await click(button('Index and OCR settings'));
+  const count = calls.length;
+  for (const name of ['Rebuild /sample', 'Remove from index /sample', 'Clear entire index']) {
+    const trigger = button(name);
+    await click(trigger);
+    assert.equal(document.activeElement, button('Keep index'));
+    assert.ok(trigger.matches(':disabled'));
+    await click(button('Keep index'));
+    assert.equal(document.activeElement, trigger);
+  }
+  assert.ok(!calls.slice(count).some(c => ['manage_index', 'clear_document_index'].includes(c.command)));
+  assert.deepEqual(JSON.parse(localStorage.getItem('tapp-index-folders')), ['/sample']);
 });

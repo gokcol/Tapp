@@ -20,7 +20,7 @@ export function WithinResults({ count, local, onClose, onSearch }: {
         </select>
       </label>
       <label>Find
-        <input autoFocus required aria-label="Refinement query" value={text} spellCheck={false}
+        <input data-dialog-focus required aria-label="Refinement query" value={text} spellCheck={false}
           placeholder={scope === 'expression' ? 'receipt NEAR/10 travel' : scope === 'smart' ? 'Invoices from the last year' : scope === 'meaning' ? 'Describe a topic' : 'Enter text'}
           onChange={e => setText(e.target.value)} />
       </label>

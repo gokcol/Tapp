@@ -345,21 +345,30 @@ h2 { font-size: calc(1rem + 5px); font-weight: 650; letter-spacing: -.35px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .spin { animation: spin 1.4s linear infinite; }
 
-/* Save search */
+/* Shared dialog controls */
 dialog {
   background: var(--bg);
   color: var(--ink);
   border-radius: 15px;
-  padding: 20px 22px;
+  padding: 0 22px;
   border: 1px solid var(--line);
   box-shadow: 0 16px 48px #080e2536;
   width: min(calc(410px + 16 * var(--text-step, 0px)), 90vw);
   max-height: calc(100vh - 32px);
   overflow: auto;
+  scroll-padding-block: 68px 78px;
 }
 dialog::backdrop { background: #0f182c4a; }
-.dialog-title { justify-content: space-between; margin-bottom: 16px; overflow-wrap: anywhere; }
-.dialog-title h2 { max-height: 84px; overflow: auto; }
+.dialog-title, .dialog-actions {
+  position: sticky;
+  z-index: 1;
+  flex: none;
+  background: var(--bg);
+}
+.dialog-title { top: 0; justify-content: space-between; padding-block: 14px; overflow-wrap: anywhere; }
+.dialog-title h2 { max-height: 84px; overflow: auto; outline: none; }
+.dialog-close { flex: none; justify-content: center; min-width: 32px; min-height: 32px; padding: 7px; }
+.dialog-close:hover:not(:disabled) { color: var(--stop); }
 .filter-preview {
   margin-block: 14px;
   padding: 12px 14px;
@@ -386,7 +395,7 @@ dialog input {
   font-weight: 400;
 }
 dialog p { overflow-wrap: anywhere; color: var(--muted); font-size: calc(1rem - 1px); max-height: 96px; overflow: auto; }
-.dialog-actions { justify-content: flex-end; margin-top: 22px; flex-wrap: wrap; }
+.dialog-actions { bottom: 0; justify-content: flex-end; padding-block: 16px; flex-wrap: wrap; }
 @media (max-width: 940px) {
   .brand { padding: 15px 12px; }
   .brand img { height: 36px; width: 36px; }
@@ -416,7 +425,13 @@ dialog p { overflow-wrap: anywhere; color: var(--muted); font-size: calc(1rem - 
 :is(.docx, .odt) .preset-icon { background: #397be21c; color: #5287e0; }
 .slides .preset-icon { background: #db77301c; color: #d57834; }
 .markup .preset-icon { background: #ad69cf1c; color: #a267d0; }
-.document-settings { width: min(460px, 94vw); }
+.document-settings[open] {
+  display: flex; flex-direction: column; width: min(508px, 94vw); padding: 0; overflow: hidden;
+}
+.document-settings .dialog-title { padding: 12px 16px 10px 22px; border-bottom: 1px solid var(--line); }
+.document-scroll { min-height: 0; overflow-y: auto; padding: 0 22px; scroll-padding-block: 10px; }
+.document-scroll fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.document-settings section:first-child { border-top: 0; }
 .document-settings section { padding-block: 15px; border-top: 1px solid var(--line); }
 .document-settings section label { display: flex; align-items: center; gap: 9px; }
 .document-settings label svg { color: var(--accent-text); }
@@ -428,15 +443,16 @@ dialog p { overflow-wrap: anywhere; color: var(--muted); font-size: calc(1rem - 
 .index-folders { padding: 9px 12px; border-radius: 7px; overflow-wrap: anywhere; font-size: .92em;
   color: var(--ink); background: var(--panel); max-height: 82px; overflow: auto; }
 .document-settings .clear-index { padding: 5px 0; font-size: .92em; color: var(--accent-text); }
-.document-settings .dialog-actions { margin-top: 0; }
 .details .preview-location { overflow-wrap: anywhere; }
 
-.document-settings { width: min(500px, 94vw); padding-bottom: 0; scroll-padding-bottom: 80px; }
 .document-settings .index-folders { margin: 10px 0; }
 .document-settings .auto-update { font-size: .96rem; }
-.document-settings .dialog-actions {
-  position: sticky; bottom: 0; padding: 13px 0; background: var(--bg); border-top: 1px solid var(--line);
+.document-settings .dialog-actions { padding: 12px 20px; border-top: 1px solid var(--line); }
+.document-settings .dialog-actions [role] {
+  flex: 1 1 140px; max-height: 64px; overflow: auto; overflow-wrap: anywhere; font-size: .92rem;
 }
+.document-settings .dialog-actions [role=alert] { color: var(--stop); }
+.document-settings .index-confirm p[role] { flex-basis: 100%; color: var(--ink); margin: 0; }
 .document-settings p svg { vertical-align: middle; color: var(--accent-text); }
 .index-progress { display: flex; align-items: center; flex-wrap: wrap; gap: 5px;
   padding: 10px; background: var(--tint); border-radius: 8px; font-size: .9rem; }
@@ -454,4 +470,3 @@ dialog p { overflow-wrap: anywhere; color: var(--muted); font-size: calc(1rem - 
 .index-options input[type=text] { width: 48%; border: 1px solid var(--line); padding: 6px; background: var(--bg); border-radius: 6px; }
 .document-settings .managed-path > span { min-width: 0; }
 .document-settings .managed-path small { overflow: hidden; text-overflow: ellipsis; }
-.document-settings .dialog-actions { z-index: 1; }

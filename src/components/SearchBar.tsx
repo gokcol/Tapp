@@ -136,7 +136,7 @@ export function SearchBar({
           <span className="toolbar-label">Rules (</span><span className="toolbar-count">{ruleCount}</span><span className="toolbar-label">)</span>
         </span>
       </button>
-      {!advanced && ruleCount > 0 && <button className="quick-save" aria-label="Save as filter"
+      {!advanced && ruleCount > 0 && <button className="quick-save" aria-label="Save as filter" aria-haspopup="dialog"
         title="Reuse these rules in any folder" onClick={onSaveFilter}>
         <ListFilterPlus /><span className="toolbar-label">Save as filter</span>
       </button>}

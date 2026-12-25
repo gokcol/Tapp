@@ -7,24 +7,52 @@ import { limits, type PerformanceSettings } from '../performance';
 import { fileSize } from './ResultActions';
 
 type Tools = { languages: string[]; pdf: boolean };
+type IndexConfirmation = { action: 'clear' } | { action: 'forget' | 'rebuild'; path: string };
 type Progress = { entries: number; ready: string[]; files: number; waiting: boolean; paused: boolean; documents: number; bytes: number; watching: number; running: boolean; checked: number; updated: number; skipped: number; error: string };
 const names: Record<string, string> = { eng: 'English', deu: 'German', fra: 'French', spa: 'Spanish', tur: 'Turkish' };
+
+// An untouched group of folders may have different settings. Preserve those
+// differences until the user explicitly sets a value for the whole selection.
+function GroupCheckbox({ name, paths, roots, value, onChange }: {
+  name: string; paths: string[]; roots: string[]; value?: boolean; onChange: (checked: boolean) => void;
+}) {
+  const all = roots.length > 0 && roots.every(path => paths.includes(path));
+  const mixed = value === undefined && !all && roots.some(path => paths.includes(path));
+  return <input type="checkbox" aria-label={name} disabled={!roots.length}
+    ref={el => { if (el) el.indeterminate = mixed; }} checked={value ?? all}
+    onChange={e => onChange(e.target.checked)} />;
+}
 
 export function DocumentSettings({ roots, indexed, folders, watching, language, settings, onApply, onClear, onClose, onManage }: {
   roots: string[]; indexed: boolean; folders: string[]; watching: string[]; language: string;
   settings: PerformanceSettings;
-  onApply: (index: boolean, auto: boolean, language: string, options: PerformanceSettings) => Promise<void>;
+  onApply: (index: boolean | undefined, auto: boolean | undefined, language: string, options: PerformanceSettings) => Promise<void>;
   onManage: (action: 'refresh' | 'forget' | 'pause' | 'rebuild', path: string) => Promise<void>;
   onClear: () => void; onClose: () => void;
 }) {
   const [options, setOptions] = useState(settings);
-  const [index, setIndex] = useState(indexed);
-  const [auto, setAuto] = useState(indexed && roots.every(p => watching.includes(p)));
+  const [indexChange, setIndex] = useState<boolean>();
+  const [autoChange, setAuto] = useState<boolean>();
+  const index = indexChange ?? indexed;
+  const auto = autoChange ?? (index && roots.every(p => watching.includes(p)));
   const [ocr, setOcr] = useState(language);
   const [tools, setTools] = useState<Tools>();
-  const [confirm, setConfirm] = useState('');
+  const [confirm, setConfirm] = useState<IndexConfirmation | null>(null);
   const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
   const [working, setWorking] = useState(false);
+  const actionTrigger = React.useRef<HTMLButtonElement | null>(null);
+  function requestConfirmation(trigger: HTMLButtonElement, action: IndexConfirmation) {
+    actionTrigger.current = trigger;
+    setConfirm(action);
+  }
+  React.useLayoutEffect(() => {
+    if (confirm || working || !actionTrigger.current) return;
+    const trigger = actionTrigger.current;
+    actionTrigger.current = null;
+    if (trigger.isConnected) trigger.focus({ preventScroll: true });
+    else document.querySelector<HTMLButtonElement>('.document-settings .dialog-close')?.focus();
+  }, [confirm, working]);
   const [packs, setPacks] = useState({ compact: false, precision: false });
   const [stats, setStats] = useState<Progress>();
   useEffect(() => {
@@ -46,19 +74,22 @@ export function DocumentSettings({ roots, indexed, folders, watching, language, 
 
   async function run(job: () => Promise<void>) {
     if (working) return;
+    // Disabled controls lose keyboard focus while a request is in flight.
+    // A confirmation already remembers the original folder or index button.
+    if (!confirm) actionTrigger.current = document.activeElement?.closest<HTMLButtonElement>('.document-settings button') ?? null;
     setWorking(true);
     setMessage('');
+    setError('');
     try { await job(); }
-    catch (e) { setMessage(String(e)); }
-    finally { setConfirm(''); setWorking(false); }
+    catch (e) { setError(String(e)); }
+    finally { setConfirm(null); setWorking(false); }
   }
 
   function clear() {
-    if (confirm !== '*') { setConfirm('*'); return; }
     run(async () => {
       await invoke('clear_document_index');
-      setIndex(false);
-      setAuto(false);
+      setIndex(undefined);
+      setAuto(undefined);
       onClear();
       setStats(undefined);
       setMessage('Index cleared for all folders.');
@@ -66,14 +97,11 @@ export function DocumentSettings({ roots, indexed, folders, watching, language, 
   }
 
   function manage(action: 'refresh' | 'forget' | 'pause' | 'rebuild', path: string) {
-    if (action === 'forget' || action === 'rebuild') {
-      if (confirm !== action + path) { setConfirm(action + path); return; }
-    }
     run(async () => {
       await onManage(action, path);
       if (roots.includes(path)) {
-        if (action === 'forget') setIndex(false);
-        if (action === 'pause' || action === 'forget') setAuto(false);
+        if (action === 'forget') setIndex(undefined);
+        if (action === 'pause' || action === 'forget') setAuto(undefined);
       }
       setMessage(action === 'forget' ? 'Removed from the index.' : action === 'pause' ? 'Automatic updates paused.' : 'Refresh started.');
     });
@@ -91,100 +119,115 @@ export function DocumentSettings({ roots, indexed, folders, watching, language, 
     });
   }
 
-  return <SearchDialog title="Index & OCR" onClose={onClose} className="document-settings">
-    <section>
-      <label><Database />Local index
-        <input type="checkbox" aria-label="Local index" disabled={!roots.length || working}
-          checked={index} onChange={e => { setIndex(e.target.checked); setAuto(false); }} />
-      </label>
-      <div className="index-folders">{roots.map(path => <div key={path}>{path}</div>)}</div>
-      {index && <label className="auto-update">Update automatically
-        <input type="checkbox" aria-label="Update automatically" checked={auto} disabled={working}
-          onChange={e => setAuto(e.target.checked)} /></label>}
-      <p>{index && auto ? 'Build a local snapshot and track file changes while the app is open. Background indexing skips OCR, hidden items, packages, links and trash.' :
-        'Index visible filenames and metadata first, then supported document text. Choose Local for indexed results or Hybrid for a fresh scan.'}</p>
-      <p>Paths, text and search vectors are stored unencrypted on this device. Switching off indexing keeps existing data.</p>
-      <label className="live-setting">Search as you type
-        <select aria-label="Search as you type" value={options.live}
-          onChange={e => setOptions({ ...options, live: Number(e.target.value) })}>
-          {limits.live.map(n => <option key={n} value={n}>{n ? 'After ' + n + ' ms' : 'Off'}</option>)}
-        </select>
-      </label>
-      {!!options.live && <p>Preview up to 100 local matches after 3 characters in indexed folders. Enter runs the selected mode.</p>}
-      {stats && <div className="index-progress" role="status">
-        <b>{(stats.entries ?? 0).toLocaleString()} entries · {stats.documents.toLocaleString()} documents · {fileSize(stats.bytes)}</b>
-        <span>{stats.paused ? 'Paused' : stats.waiting ? 'Waiting for idle' : stats.running ? 'Updating…' : stats.watching ? 'Watching ' + stats.watching + ' folders' : 'Idle'}</span>
-        {(stats.running || stats.paused) && <button disabled={working} onClick={() => run(async () => {
-          await invoke('pause_indexing', { paused: !stats.paused });
-          setStats({ ...stats, paused: !stats.paused });
-        })}>{stats.paused ? 'Resume' : 'Pause indexing'}</button>}
-        {!!(stats.files || stats.checked) && <small>{(stats.files ?? 0).toLocaleString()} entries checked · {stats.checked} documents · {stats.updated} updated · {stats.skipped} skipped</small>}
-        {stats.error && <small>{stats.error}</small>}
-      </div>}
-      {folders.length > 0 && <div className="managed-folders">
-        {folders.map(path => <div key={path} className="managed-path">
-          <Folder /><span title={path}>{path}<small>{(watching.includes(path) ? 'Automatic' : 'Manual') + (stats?.ready?.includes(path)
-            ? (stats.running ? ' · Filenames ready' : ' · Ready')
-            : (stats?.running ? ' · Building' : ' · Refresh to build'))}</small></span>
-          {watching.includes(path) && <button disabled={working} onClick={() => manage('pause', path)}>Pause</button>}
-          <button title="Refresh now" aria-label={'Refresh ' + path} disabled={working} onClick={() => manage('refresh', path)}><RefreshCw /></button>
-          <button title="Discard and rebuild this folder’s index" aria-label={'Rebuild ' + path} disabled={working}
-            onClick={() => manage('rebuild', path)}>{confirm === 'rebuild' + path ? 'Confirm' : 'Rebuild'}</button>
-          <button title="Remove folder and its indexed text" aria-label={'Remove from index ' + path} disabled={working}
-            onClick={() => manage('forget', path)}>{confirm === 'forget' + path ? 'Confirm' : <Trash2 />}</button>
-        </div>)}
-      </div>}
-      <details className="index-options">
-        <summary>Performance &amp; exclusions</summary>
-        <label>Index when Tapp Find is idle
-          <input type="checkbox" checked={options.idle} onChange={e => setOptions({ ...options, idle: e.target.checked })} />
-        </label>
-        {options.idle && <p>Wait for five seconds without typing or clicking in Tapp Find before indexing.</p>}
-        {(['workers', 'cache_mib', 'storage_mib'] as const).map(key => <label key={key}>
-          {{ workers: 'Document readers', cache_mib: 'SQLite cache per connection', storage_mib: 'Index storage budget' }[key]}
-          <select value={options[key]} onChange={e => setOptions({ ...options, [key]: Number(e.target.value) })}>
-            {limits[key].map(n => <option key={n} value={n}>{n}{key === 'workers' ? '' : ' MiB'}</option>)}
-          </select>
-        </label>)}
-        <p>One worker builds filenames first. If the text cache fills, search uncached documents with Hybrid. Fewer document readers reduce peak memory. Clear the index to reclaim space.</p>
-        <label>Exclude folder names<input type="text" maxLength={1000} value={options.folders} placeholder="build, node_modules"
-          onChange={e => setOptions({ ...options, folders: e.target.value })} /></label>
-        <label>Exclude file patterns<input type="text" maxLength={1000} value={options.patterns} placeholder="*.tmp, *.bak, draft-?.pdf"
-          onChange={e => setOptions({ ...options, patterns: e.target.value })} /></label>
-        <p>Use commas to separate names or patterns. Changes refresh indexed folders. Hybrid and Thorough can still find excluded files.</p>
-      </details>
-      <button className="clear-index" disabled={working} onClick={clear}><Trash2 />
-        {confirm === '*' ? 'Confirm deletion for all folders' : 'Clear entire index'}</button>
-      {message && <p role="status">{message}</p>}
-    </section>
-    <section>
-      <label><Brain />Offline model
-        <select aria-label="Offline model" value={options.model} onChange={e => setOptions({ ...options, model: e.target.value })}>
-          <option value="auto">Automatic</option>
-          <option value="compact" disabled={!packs.compact}>Compact · 140 MiB</option>
-          <option value="precision" disabled={!packs.precision}>Precision · 505 MiB</option>
-        </select>
-      </label>
-      {packs.compact || packs.precision ? <>
-        <p><Check />Installed · {[packs.compact && 'Compact', packs.precision && 'Precision'].filter(Boolean).join(' and ')}</p>
-        <p>Automatic prefers Compact. Precision compares the best passages again using full-precision weights.</p>
-      </> : <p>Smart uses multilingual keywords. Import a Tapp Find model to add meaning and cross-language matches offline.</p>}
-      <button className="secondary" disabled={working} onClick={importPack}>Import model…</button>
-    </section>
-    <section>
-      <label><ScanText />Text recognition
-        <select aria-label="OCR language" disabled={!tools?.languages.length} value={ocr} onChange={e => setOcr(e.target.value)}>
-          <option value="">{tools ? 'Off' : 'Checking…'}</option>
-          {tools?.languages.map(code => <option key={code} value={code}>{names[code] || code}</option>)}
-        </select>
-      </label>
-      <p>Local OCR for images{tools?.pdf ? ' and PDF pages without text' : ''}. This choice lasts for this session.</p>
-      {tools && !tools.languages.length && <p>Install Tesseract and a language pack to enable OCR.</p>}
-      {tools && !tools.pdf && <p>Install Poppler for scanned PDF pages.</p>}
-    </section>
-    <div className="dialog-actions">
-      <button onClick={onClose}>Cancel</button>
-      <button className="primary" disabled={working} onClick={() => run(() => onApply(index, auto, ocr, options))}>Apply</button>
+  return <SearchDialog title="Index & OCR" onClose={onClose} className="document-settings" busy={working}>
+    <div className="document-scroll">
+      <fieldset disabled={working || !!confirm}>
+        <section>
+          <label><Database />Local index
+            <GroupCheckbox name="Local index" roots={roots} paths={folders} value={indexChange}
+              onChange={enabled => { setIndex(enabled); setAuto(enabled ? undefined : false); }} />
+          </label>
+          <div className="index-folders">{roots.map(path => <div key={path}>{path}</div>)}</div>
+          {index && <label className="auto-update">Update automatically
+            <GroupCheckbox name="Update automatically" roots={roots} paths={watching} value={autoChange}
+              onChange={setAuto} /></label>}
+          <p>{index && auto ? 'Build a local snapshot and track file changes while the app is open. Background indexing skips OCR, hidden items, packages, links and trash.' :
+            'Index visible filenames and metadata first, then supported document text. Choose Local for indexed results or Hybrid for a fresh scan.'}</p>
+          <p>Paths, text and search vectors are stored unencrypted on this device. Switching off indexing keeps existing data.</p>
+          <label className="live-setting">Search as you type
+            <select aria-label="Search as you type" value={options.live}
+              onChange={e => setOptions({ ...options, live: Number(e.target.value) })}>
+              {limits.live.map(n => <option key={n} value={n}>{n ? 'After ' + n + ' ms' : 'Off'}</option>)}
+            </select>
+          </label>
+          {!!options.live && <p>Preview up to 100 local matches after 3 characters in indexed folders. Enter runs the selected mode.</p>}
+          {stats && <div className="index-progress" role="status">
+            <b>{(stats.entries ?? 0).toLocaleString()} entries · {stats.documents.toLocaleString()} documents · {fileSize(stats.bytes)}</b>
+            <span>{stats.paused ? 'Paused' : stats.waiting ? 'Waiting for idle' : stats.running ? 'Updating…' : stats.watching ? 'Watching ' + stats.watching + ' folders' : 'Idle'}</span>
+            {(stats.running || stats.paused) && <button onClick={() => run(async () => {
+              await invoke('pause_indexing', { paused: !stats.paused });
+              setStats({ ...stats, paused: !stats.paused });
+            })}>{stats.paused ? 'Resume' : 'Pause indexing'}</button>}
+            {!!(stats.files || stats.checked) && <small>{(stats.files ?? 0).toLocaleString()} entries checked · {stats.checked} documents · {stats.updated} updated · {stats.skipped} skipped</small>}
+            {stats.error && <small>{stats.error}</small>}
+          </div>}
+          {folders.length > 0 && <div className="managed-folders">
+            {folders.map(path => <div key={path} className="managed-path">
+              <Folder /><span title={path}>{path}<small>{(watching.includes(path) ? 'Automatic' : 'Manual') + (stats?.ready?.includes(path)
+                ? (stats.running ? ' · Filenames ready' : ' · Ready')
+                : (stats?.running ? ' · Building' : ' · Refresh to build'))}</small></span>
+              {watching.includes(path) && <button onClick={() => manage('pause', path)}>Pause</button>}
+              <button title="Refresh now" aria-label={'Refresh ' + path} onClick={() => manage('refresh', path)}><RefreshCw /></button>
+              <button title="Discard and rebuild this folder’s index" aria-label={'Rebuild ' + path}
+                onClick={e => requestConfirmation(e.currentTarget, { action: 'rebuild', path })}>Rebuild</button>
+              <button title="Remove folder and its indexed text" aria-label={'Remove from index ' + path}
+                onClick={e => requestConfirmation(e.currentTarget, { action: 'forget', path })}><Trash2 /></button>
+            </div>)}
+          </div>}
+          <details className="index-options">
+            <summary>Performance &amp; exclusions</summary>
+            <label>Index when Tapp Find is idle
+              <input type="checkbox" checked={options.idle} onChange={e => setOptions({ ...options, idle: e.target.checked })} />
+            </label>
+            {options.idle && <p>Wait for five seconds without typing or clicking in Tapp Find before indexing.</p>}
+            {(['workers', 'cache_mib', 'storage_mib'] as const).map(key => <label key={key}>
+              {{ workers: 'Document readers', cache_mib: 'SQLite cache per connection', storage_mib: 'Index storage budget' }[key]}
+              <select value={options[key]} onChange={e => setOptions({ ...options, [key]: Number(e.target.value) })}>
+                {limits[key].map(n => <option key={n} value={n}>{n}{key === 'workers' ? '' : ' MiB'}</option>)}
+              </select>
+            </label>)}
+            <p>One worker builds filenames first. If the text cache fills, search uncached documents with Hybrid. Fewer document readers reduce peak memory. Clear the index to reclaim space.</p>
+            <label>Exclude folder names<input type="text" maxLength={1000} value={options.folders} placeholder="build, node_modules"
+              onChange={e => setOptions({ ...options, folders: e.target.value })} /></label>
+            <label>Exclude file patterns<input type="text" maxLength={1000} value={options.patterns} placeholder="*.tmp, *.bak, draft-?.pdf"
+              onChange={e => setOptions({ ...options, patterns: e.target.value })} /></label>
+            <p>Use commas to separate names or patterns. Changes refresh indexed folders. Hybrid and Thorough can still find excluded files.</p>
+          </details>
+          <button className="clear-index" onClick={e => requestConfirmation(e.currentTarget, { action: 'clear' })}>
+            <Trash2 />Clear entire index</button>
+        </section>
+        <section>
+          <label><Brain />Offline model
+            <select aria-label="Offline model" value={options.model} onChange={e => setOptions({ ...options, model: e.target.value })}>
+              <option value="auto">Automatic</option>
+              <option value="compact" disabled={!packs.compact}>Compact · 140 MiB</option>
+              <option value="precision" disabled={!packs.precision}>Precision · 505 MiB</option>
+            </select>
+          </label>
+          {packs.compact || packs.precision ? <>
+            <p><Check />Installed · {[packs.compact && 'Compact', packs.precision && 'Precision'].filter(Boolean).join(' and ')}</p>
+            <p>Automatic prefers Compact. Precision compares the best passages again using full-precision weights.</p>
+          </> : <p>Smart uses multilingual keywords. Import a Tapp Find model to add meaning and cross-language matches offline.</p>}
+          <button className="secondary" onClick={importPack}>Import model…</button>
+        </section>
+        <section>
+          <label><ScanText />Text recognition
+            <select aria-label="OCR language" disabled={!tools?.languages.length} value={ocr} onChange={e => setOcr(e.target.value)}>
+              <option value="">{tools ? 'Off' : 'Checking…'}</option>
+              {tools?.languages.map(code => <option key={code} value={code}>{names[code] || code}</option>)}
+            </select>
+          </label>
+          <p>Local OCR for images{tools?.pdf ? ' and PDF pages without text' : ''}. This choice lasts for this session.</p>
+          {tools && !tools.languages.length && <p>Install Tesseract and a language pack to enable OCR.</p>}
+          {tools && !tools.pdf && <p>Install Poppler for scanned PDF pages.</p>}
+        </section>
+      </fieldset>
     </div>
+    {confirm && !working ? <div key="confirm" className="dialog-actions index-confirm" role="group" aria-label="Confirm index change">
+      <p role="alert">{confirm.action === 'clear' ? 'Clear cached data and stop indexing all folders?' :
+        (confirm.action === 'rebuild' ? 'Discard and rebuild the index for ' : 'Remove cached data and stop indexing ') +
+          confirm.path + '?'} Your original files will stay in place.</p>
+      <button type="button" autoFocus onClick={() => setConfirm(null)}>Keep index</button>
+      <button type="button" className="stop" onClick={() => confirm.action === 'clear' ? clear() : manage(confirm.action, confirm.path)}>
+        {confirm.action === 'clear' ? 'Confirm deletion for all folders' :
+          confirm.action === 'rebuild' ? 'Confirm rebuild' : 'Confirm removal'}
+      </button>
+    </div> : <div className="dialog-actions">
+      {error ? <span role="alert">{error}</span> :
+        <span role="status">{working ? 'Working…' : message || 'Folder actions, clearing the index and imports take effect immediately.'}</span>}
+      <button type="button" disabled={working} onClick={onClose}>Cancel</button>
+      <button type="button" className="primary" disabled={working}
+        onClick={() => run(() => onApply(indexChange, autoChange, ocr, options))}>Apply</button>
+    </div>}
   </SearchDialog>;
 }

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useId, useLayoutEffect, useRef, useState } from 'react';
 import { IMAGE_EXTENSIONS } from '../parser.mjs';
 import { resolveRule } from '../filterRules';
 import {
@@ -90,19 +90,41 @@ export function EmptyResults({ phase, filtered, dirty, hasRules, error, document
   </div>;
 }
 
-export function SearchDialog({ title, onClose, children, className }: {
+export function SearchDialog({ title, onClose, children, className, busy = false, showCloseLabel = false }: {
   title: string; onClose: () => void; children: React.ReactNode; className?: string;
+  busy?: boolean; showCloseLabel?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  const titleId = useId();
+  useLayoutEffect(() => {
     const el = dialog.current!;
+    const opener = document.activeElement;
     el.showModal();
-    el.querySelector('input')?.select();
-    return () => el.close();
+    const target = el.querySelector<HTMLElement>('[data-dialog-focus]') ?? el.querySelector('h2')!;
+    target.focus();
+    if (target instanceof HTMLInputElement && target.type === 'text') target.select();
+    return () => {
+      // Close before React detaches the modal so the browser can restore focus.
+      el.close();
+      if (opener instanceof HTMLElement && opener.isConnected && opener !== document.body) {
+        opener.focus({ preventScroll: true });
+      }
+      if (document.activeElement === document.body) {
+        document.querySelector<HTMLInputElement>('[aria-label="Search query"]')?.focus({ preventScroll: true });
+      }
+    };
   }, []);
-  return <dialog ref={dialog} className={className} onCancel={onClose} aria-labelledby="dialog-title">
-    <div className="dialog-title"><h2 id="dialog-title">{title}</h2>
-      <button type="button" onClick={onClose} aria-label="Close"><X /></button>
+  return <dialog ref={dialog} className={className} aria-labelledby={titleId} aria-busy={busy}
+    onCancel={event => {
+      // Let React own dismissal, including while a settings change is being committed.
+      event.preventDefault();
+      if (!busy) onClose();
+    }}>
+    <div className="dialog-title"><h2 tabIndex={-1} id={titleId}>{title}</h2>
+      <button type="button" className="dialog-close" disabled={busy} onClick={onClose}
+        title="Close (Esc)" aria-label="Close" aria-keyshortcuts="Escape">
+        {showCloseLabel && 'Close'}<X aria-hidden="true" />
+      </button>
     </div>
     {children}
   </dialog>;
@@ -114,12 +136,26 @@ export function SaveSearchDialog({ initialName, scope, onSave, onClose }: {
   const [name, setName] = useState(initialName);
   return <SearchDialog title="Save search" onClose={onClose}>
     <form onSubmit={event => { event.preventDefault(); if (name.trim()) onSave(name.trim()); }}>
-      <label>Search name<input required maxLength={100} value={name} onChange={e => setName(e.target.value)} /></label>
+      <label>Search name<input data-dialog-focus required maxLength={100} value={name} onChange={e => setName(e.target.value)} /></label>
       <p><Search />{scope}</p>
       <div className="dialog-actions">
         <button type="button" onClick={onClose}>Cancel</button>
         <button className="primary" type="submit" disabled={!name.trim()}>Save</button>
       </div>
     </form>
+  </SearchDialog>;
+}
+
+export function DeleteSavedDialog({ kind, name, onClose, onDelete }: {
+  kind: 'saved search' | 'custom filter'; name: string; onClose: () => void; onDelete: () => void;
+}) {
+  return <SearchDialog title={'Delete ' + kind + '?'} onClose={onClose}>
+    <p>Remove “{name}” from your {kind === 'saved search' ? 'saved searches' : 'custom filters'}? Your files and current search will stay as they are.</p>
+    <div className="dialog-actions">
+      <button type="button" data-dialog-focus onClick={onClose}>Cancel</button>
+      <button type="button" className="stop" onClick={onDelete}>
+        {kind === 'saved search' ? 'Delete search' : 'Delete filter'}
+      </button>
+    </div>
   </SearchDialog>;
 }

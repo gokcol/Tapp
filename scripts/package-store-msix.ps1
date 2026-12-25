@@ -48,8 +48,8 @@ try {
     $manifest.Package.Identity.SetAttribute('Name',$name); $manifest.Package.Identity.SetAttribute('Publisher',$publisher)
     $manifest.Package.Identity.SetAttribute('Version',$version)
     $manifest.Package.Properties.DisplayName = $display; $manifest.Package.Properties.PublisherDisplayName = $publisherDisplay
-    $description = 'Find files by name and metadata. Content search is planned.'
-    $manifest.Package.Properties.Description = $description
+    $description = [string]$manifest.Package.Properties.Description
+    if ([string]::IsNullOrWhiteSpace($description)) { throw 'Missing package description.' }
     $vcRuntime = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe)) -match '(?i)(vcruntime140|msvcp140)(?:_[0-9]+)?\.dll'
     if ($vcRuntime) {
         $dependency = $manifest.CreateElement('PackageDependency',$manifest.DocumentElement.NamespaceURI)

@@ -14,7 +14,7 @@ import { WithinResults } from './WithinResults';
 import { FileDetails } from './FileDetails';
 import { FolderLocations, type FolderControls } from './FolderLocations';
 import { FileActions, FileRow as Row, type MatchPreview } from './ResultActions';
-import { EmptyResults, SaveSearchDialog, SearchPhase, type Rule } from './SearchTools';
+import { DeleteSavedDialog, EmptyResults, SaveSearchDialog, SearchPhase, type Rule } from './SearchTools';
 import { useSearchDraft } from './useSearchDraft';
 import { CustomFilters, FilterDialog, FilterDialogState } from './CustomFilters';
 import { parseSmart } from '../smartQuery.mjs';
@@ -44,7 +44,8 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   const [appearance, setAppearance] = useState(readAppearance);
   const [showDetails, setShowDetails] = useState(true);
   const [showSidebar, setShowSidebar] = useState(() => localStorage.getItem('myfind-sidebar') === 'true');
-  const [dialog, setDialog] = useState<'search' | 'documents' | 'within' | 'explore' | FilterDialogState | { type: 'appearance'; value: Appearance; sidebar: boolean } | null>(null);
+  const [dialog, setDialog] = useState<'search' | 'documents' | 'within' | 'explore' | FilterDialogState |
+    { type: 'delete-search'; index: number } | { type: 'appearance'; value: Appearance; sidebar: boolean } | null>(null);
   const preview = dialog && typeof dialog === 'object' && dialog.type === 'appearance' ? dialog : null;
   const display = preview?.value ?? appearance;
   const sidebar = preview?.sidebar ?? showSidebar;
@@ -250,6 +251,16 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
     if (!asFilter && draft.scope !== 'name' && !(draft.scope === 'smart' && query.rules.length) && !query.rules.some(rule => isContentField(rule.field))) {
       setStatus('Enter text to find in documents or switch the search scope to Name.');
       inputRef.current?.focus();
+      return false;
+    }
+    // An empty exact extension is intentional for extensionless items, but
+    // cannot match a PDF (or any other exact extension) under Match all.
+    const blankExtension = query.rules.findIndex(r => r.field === 'extension' && r.op === 'equals' && !r.value);
+    if (!query.any && blankExtension !== -1 &&
+        query.rules.some(r => r.field === 'extension' && r.op === 'equals' && r.value)) {
+      setAdvanced(true);
+      setStatus('Rule ' + (blankExtension + 1) + ' requires no extension. Remove it or change the other extension rule.');
+      queueMicrotask(() => document.querySelectorAll('.rule')[blankExtension]?.querySelector<HTMLInputElement>('.rule-value input')?.focus());
       return false;
     }
     const missing = query.rules.findIndex(r => {
@@ -460,7 +471,8 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
     onHome: () => { invoke<string>('home').then(h => selectFolders([h])).catch(e => setStatus(String(e))); },
   };
   const library = {
-    saved: draft.saved, filters: draft.filters, onApply: chooseFilter, onRemove: draft.remove,
+    saved: draft.saved, filters: draft.filters, onApply: chooseFilter,
+    onRemove: (index: number) => setDialog({ type: 'delete-search', index }),
     onRestore: (index: number) => {
       const search = draft.saved[index];
       selectFolders(search.roots);
@@ -528,13 +540,13 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
               }} />
             {filter && <button className="icon-only" aria-label="Clear result filter" onClick={clearFilter}><X /></button>}
           </div>
-          {!base && <button className="search-within" aria-label="Search within results"
+          {!base && <button className="search-within" aria-label="Search within results" aria-haspopup="dialog"
             title="Search within results" disabled={busy || !filteredRows.length ||
               JSON.stringify(roots) !== JSON.stringify(jobRefOptions.current.roots) ||
               (jobRefOptions.current.mode === 'local' && !indexed)}
             onClick={() => setDialog('within')}><ListFilter />{display.toolbar === 'labels' && <span>Search within</span>}</button>}
           <span className="spacer" />
-          <button className="explore-toggle" aria-label="Explore files" title="Summarize, ask, compare or find duplicates"
+          <button className="explore-toggle" aria-label="Explore files" aria-haspopup="dialog" title="Summarize, ask, compare or find duplicates"
             disabled={busy || !filteredRows.some(r => r.kind === 'file') ||
               JSON.stringify(roots) !== JSON.stringify(jobRefOptions.current.roots) ||
               (jobRefOptions.current.mode === 'local' && !indexed)}
@@ -555,7 +567,10 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
             selected={selected} setSelected={setSelected} busy={busy} actions={actions} compact={compact}
             focusFirst={focusFirst} searchId={jobRef.current + filter}
             emptyState={filteredRows.length ? null : <EmptyResults phase={phase} filtered={!!filter && !!rows.length} dirty={dirty}
-              smart={draft.scope === 'smart'} documents={draft.scope === 'smart' || draft.scope === 'content' || draft.scope === 'meaning' || draft.scope === 'expression'} meaning={draft.scope === 'meaning'} expression={draft.scope === 'expression'} hasRules={draft.hasCriteria} error={error} onClearFilter={clearFilter} onEdit={() => setAdvanced(true)}
+              smart={draft.scope === 'smart'} documents={draft.scope === 'smart'
+                ? !query.rules.length || query.rules.some(rule => isContentField(rule.field))
+                : draft.scope === 'content' || draft.scope === 'meaning' || draft.scope === 'expression'}
+              meaning={draft.scope === 'meaning'} expression={draft.scope === 'expression'} hasRules={draft.hasCriteria} error={error} onClearFilter={clearFilter} onEdit={() => setAdvanced(true)}
               onPreset={id => addPreset(id, true)} isApplied={id => draft.presetIndex(id) >= 0}
               onStart={startSearch} onChoose={chooseLocation} canRun={ready} />}
           />
@@ -588,8 +603,9 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
           if (action === 'forget') changeIndex(indexFolders.filter(p => p !== path));
         }}
         onApply={async (index, auto, lang, options) => {
-          const next = index && auto ? Array.from(new Set([...watching, ...roots])) : watching.filter(p => !roots.includes(p));
-          const folders = index === indexed ? indexFolders : index
+          const next = auto === undefined ? watching : auto
+            ? Array.from(new Set([...watching, ...roots])) : watching.filter(p => !roots.includes(p));
+          const folders = index === undefined ? indexFolders : index
             ? Array.from(new Set([...indexFolders, ...roots])) : indexFolders.filter(p => !roots.includes(p));
           const excluded = options.patterns !== performance.patterns || options.folders !== performance.folders;
           const refresh = folders.filter(p => !next.includes(p) && (excluded || !indexFolders.includes(p)));
@@ -598,7 +614,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
             await manage(next, refresh, [], options);
             rememberWatches(next);
           }
-          if (index !== indexed) changeIndex(folders);
+          if (folders !== indexFolders) changeIndex(folders);
           if (performance !== options) {
             setPerformance(options);
             persist(PERFORMANCE_KEY, options);
@@ -618,7 +634,10 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
           persist('myfind-sidebar', preview.sidebar);
           saveAppearance(preview.value);
         }} onClose={() => setDialog(null)} />}
-      {dialog && typeof dialog === 'object' && dialog.type !== 'appearance' && <FilterDialog state={dialog}
+      {dialog && typeof dialog === 'object' && dialog.type === 'delete-search' &&
+        <DeleteSavedDialog kind="saved search" name={draft.saved[dialog.index].name} onClose={() => setDialog(null)}
+          onDelete={() => { draft.remove(dialog.index); setDialog(null); }} />}
+      {dialog && typeof dialog === 'object' && dialog.type !== 'appearance' && dialog.type !== 'delete-search' && <FilterDialog state={dialog}
         current={draft.currentFilter} filters={draft.filters} onClose={() => setDialog(null)}
         onSave={name => { draft.saveFilter(name); setDialog(null); }}
         onApply={applyFilter} onDelete={item => { draft.deleteFilter(item); setDialog(null); }} />}

@@ -29,4 +29,4 @@ Median of five warm runs of the optimized Rust test on an Apple silicon Mac. The
 | Exact and similar files | 256 | 14.09 ms |
 | Exact copies only | 256 | 8.18 ms |
 
-Peak resident memory for the benchmark process was 17.9 MiB. The full app, larger documents, complex formats and OCR have different memory and timing costs. [Repeat the benchmark](https://github.com/gokcol/Tapp/blob/v2.0.0/docs/ARCHITECTURE.md#repeating-the-measurements).
+Peak resident memory for the benchmark process was 17.9 MiB. The full app, larger documents, complex formats and OCR have different memory and timing costs. [Repeat the benchmark](https://github.com/gokcol/Tapp/blob/a63bb73335947bde07311638137fc3c57c4537b3/docs/ARCHITECTURE.md#repeating-the-measurements).

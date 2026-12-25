@@ -138,7 +138,7 @@ export function Explore({ rows, current, query, actions, onClose }: {
       if (request.current === id) { request.current = ''; setProgress(null); }
     }
   }
-  return <SearchDialog className="explore" title="Explore files" onClose={onClose}>
+  return <SearchDialog className="explore" title="Explore files" showCloseLabel onClose={onClose}>
     <div className="explore-body">
       <Selection files={files} selection={selection} limit={limit} disabled={pending} update={choose} />
       <div className="explore-main">
