@@ -20,9 +20,9 @@ Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
   writeText: async text => calls.push({ command: 'copy', text }),
 } });
 let indexState, nextExcerpts, nextReport, discoveryProgress, indexRequest;
-let receiveUpdate, revealError, chosenFolders, exportPath, dialogError, locations, searchStart;
+let revealError, chosenFolders, exportPath, dialogError, locations, searchStart;
 const { AppLayout } = loadComponents(fileURLToPath(new URL('../src/components/AppLayout.tsx', import.meta.url)), {
-  '@tauri-apps/api/core': { invoke: async (command, args) => {
+  '@tauri-apps/api/core': { Channel: class { constructor(handler) { this.onmessage = handler; } }, invoke: async (command, args) => {
     calls.push({ command, args });
     if (command === 'document_tools') return { languages: ['eng', 'tur'], pdf: true };
     if (command === 'model_packs') return { compact: true, precision: false };
@@ -41,8 +41,7 @@ const { AppLayout } = loadComponents(fileURLToPath(new URL('../src/components/Ap
       discoveryProgress = listener;
       return () => { discoveryProgress = undefined; };
     }
-    receiveUpdate = listener;
-    return () => { receiveUpdate = undefined; };
+    throw new Error('Unexpected listener: ' + _name);
   } },
   '@tauri-apps/plugin-dialog': {
     open: async () => { if (dialogError) throw Error(dialogError); return chosenFolders; },
@@ -376,6 +375,9 @@ async function importPack(pack) {
 }
 const italian = JSON.parse(readFileSync(new URL('../languages/it.json', import.meta.url), 'utf8'));
 const makeRow = i => ({ name: `file-${String(i).padStart(3, '0')}.pdf`, path: `/sample/file-${i}.pdf`, extension: 'pdf', kind: 'file', size: 12, modified: 1000, created: 1000, accessed: 1000 });
+function receiveUpdate({ payload: { id, event } }) {
+  searches().findLast(c => c.args.id === id)?.args.results.onmessage(event);
+}
 function batch(rows, scanned = rows.length, id = lastSearch().id) {
   receiveUpdate({ payload: { id, event: { type: 'batch', rows, scanned, source: 'scan' } } });
 }
@@ -2439,4 +2441,44 @@ test('a retained index over budget shows its actual size and confirms before cle
   await click(button('Confirm deletion for all folders'));
   assert.equal(calls.filter(c => c.command === 'clear_document_index').length, 1);
   assert.match(container.textContent, /0 MiB of 512 MiB used/);
+});
+
+test('ranking previews replace one another, never duplicate the final set, and expire on Stop', async () => {
+  await click(button('Search'));
+  const id = lastSearch().id;
+  const preview = async n => act(async () => receiveUpdate({ payload: { id, event: {
+    type: 'batch', rows: [], scanned: 50, source: 'ranking matches',
+    provisional: [{ ...makeRow(n), similarity: 0.87 }],
+  } } }));
+  await preview(1);
+  assert.match(container.querySelector('.ranking-preview').textContent, /Best matches so far.*file-001.pdf.*87%/);
+  assert.equal(container.querySelector('.resultsbar'), null);
+  await preview(2);
+  assert.equal(container.querySelectorAll('.ranking-preview li').length, 1);
+  assert.equal(container.querySelector('.ranking-preview li').title, '/sample/file-2.pdf');
+  await act(async () => { batch([makeRow(2)]); finish(1, true); });
+  assert.equal(container.querySelector('.ranking-preview'), null);
+  assert.equal(container.querySelectorAll('.row').length, 1);
+  await click(button('Export'));
+  assert.deepEqual(calls.at(-1).args.rows.map(row => row.path), ['/sample/file-2.pdf']);
+  await click(button('Search'));
+  await preview(3);
+  assert.equal(container.querySelector('.ranking-preview'), null);
+});
+
+test('opt-in live statistics stop sampling as soon as the search ends', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.getter(document, 'visibilityState', () => 'visible');
+  await unmount();
+  localStorage.setItem('tapp-performance', JSON.stringify({ statistics: true }));
+  await mount();
+  await click(button('Search'));
+  const samples = () => calls.filter(c => c.command === 'process_memory').length;
+  await act(async () => { batch([], 127); t.mock.timers.tick(1000); });
+  assert.equal(samples(), 1);
+  assert.match(container.querySelector('.search-statistics').textContent, /127 checked.*native memory.*Balanced/);
+  await results([]);
+  assert.equal(samples(), 2);
+  await act(async () => t.mock.timers.tick(3000));
+  assert.equal(samples(), 2);
 });

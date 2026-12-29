@@ -228,21 +228,34 @@ fn filename_grams(text: &str, fragments: bool) -> Option<String> {
     // Include digits and punctuation across token boundaries. FTS5 detail=none
     // accepts single trigrams, so intersect a bounded number and verify in Rust.
     normalized().with_text(text, false, |s| {
-        let literal = if fragments {
-            s.split_whitespace().max_by_key(|s| s.len())?
-        } else {
-            s
+        let mut grams = Vec::new();
+        // A fragment can occur anywhere in a name. Never cross a fragment
+        // boundary, even when the user separated terms with a single space.
+        let mut add = |literal: &str, limit| {
+            let chars: Vec<char> = literal.chars().take(96).collect();
+            if chars.len() >= 3 && !chars.contains(&'\0') {
+                for w in chars.windows(3).step_by((chars.len() - 2).div_ceil(limit)) {
+                    let gram = format!("\"{}\"", w.iter().collect::<String>().replace('"', "\"\""));
+                    if !grams.contains(&gram) {
+                        grams.push(gram);
+                    }
+                }
+            }
         };
-        let chars: Vec<char> = literal.chars().take(96).collect();
-        if chars.len() < 3 || chars.contains(&'\0') {
-            return None;
+        if fragments {
+            let longest = s.split_whitespace().max_by_key(|s| s.len())?;
+            add(longest, 16);
+            for term in s
+                .split_whitespace()
+                .filter(|t| *t != longest && t.len() >= 3)
+                .take(2)
+            {
+                add(term, 3);
+            }
+        } else {
+            add(s, 16);
         }
-        let grams = chars
-            .windows(3)
-            .step_by((chars.len() - 2).div_ceil(16))
-            .map(|w| format!("\"{}\"", w.iter().collect::<String>().replace('"', "\"\"")))
-            .collect::<Vec<_>>();
-        Some(grams.join(" AND "))
+        (!grams.is_empty()).then(|| grams.join(" AND "))
     })
 }
 
@@ -251,6 +264,7 @@ struct Plan {
     cursor: &'static str,
     filters: String,
     args: Vec<Value>,
+    ordered_equality: bool,
 }
 impl Plan {
     fn new(q: &Query) -> Self {
@@ -259,6 +273,7 @@ impl Plan {
             cursor: "f.id",
             filters: String::new(),
             args: vec![],
+            ordered_equality: false,
         };
         if q.any && q.rules.len() > 1 {
             return plan;
@@ -284,17 +299,39 @@ impl Plan {
                         && plan.cursor == "f.id"
                         && matches!(
                             r.op.as_str(),
-                            "contains" | "contains_all" | "starts" | "ends" | "equals"
+                            "contains" | "contains_all" | "words" | "starts" | "ends" | "equals"
                         ) =>
                 {
-                    if let Some(grams) = filename_grams(&r.value, r.op == "contains_all") {
+                    if let Some(grams) =
+                        filename_grams(&r.value, matches!(r.op.as_str(), "contains_all" | "words"))
+                    {
                         plan.from = "filenames CROSS JOIN files f ON f.id=filenames.rowid";
                         plan.cursor = "filenames.rowid";
                         plan.filters.push_str(" AND filenames MATCH ?");
                         plan.args.push(grams.into());
                     }
                 }
+                "extension" if standard && r.op == "equals_any" => {
+                    // Match the ordinary list parser. Bound the parameter count
+                    // and leave larger lists to the final matcher.
+                    normalized().with_text(&r.value, false, |s| {
+                        let terms: Vec<_> = s
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|v| !v.is_empty())
+                            .take(33)
+                            .collect();
+                        if (1..=32).contains(&terms.len()) {
+                            plan.filters.push_str(" AND f.ext IN (");
+                            plan.filters.push_str(&vec!["?"; terms.len()].join(","));
+                            plan.filters.push(')');
+                            plan.args
+                                .extend(terms.into_iter().map(|term| Value::Text(term.to_owned())));
+                        }
+                    });
+                }
                 "extension" | "kind" if standard && r.op == "equals" => {
+                    plan.ordered_equality = true;
                     plan.filters.push_str(if r.field == "kind" {
                         " AND f.kind=?"
                     } else {
@@ -327,6 +364,8 @@ impl Plan {
                         }
                         "equals" | "greater" | "less" | "before" | "after" => {
                             if let Ok(v) = r.value.trim().parse::<f64>() {
+                                plan.ordered_equality |=
+                                    r.op == "equals" && matches!(field, "size" | "modified");
                                 let op = match r.op.as_str() {
                                     "greater" | "after" => ">",
                                     "less" | "before" => "<",
@@ -343,6 +382,11 @@ impl Plan {
             }
         }
         plan
+    }
+
+    fn sql(&self, from: &str) -> String {
+        format!("SELECT {key}, f.path FROM {from} WHERE f.scope=? AND f.depth<=? AND {key}>? {filters} ORDER BY {key} LIMIT 256",
+            key=self.cursor,filters=self.filters)
     }
 }
 
@@ -437,6 +481,91 @@ fn a_publishing_snapshot_gets_a_bounded_retry_before_reporting_missing() {
     assert_eq!(stopped.unwrap_err(), "Search cancelled.");
 }
 
+// SQLite does not invoke the progress handler during a lock wait. Keep the
+// existing 150 ms budget but let cancellation interrupt between short waits.
+fn retry_busy<T>(cancel: &AtomicBool, mut read: impl FnMut() -> Result<T>) -> Result<T> {
+    for _ in 0..9 {
+        match read() {
+            Err(e)
+                if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+                    && !cancel.load(Ordering::Relaxed) =>
+            {
+                continue
+            }
+            result => return result,
+        }
+    }
+    read()
+}
+
+#[test]
+fn busy_retries_stop_on_cancellation_and_other_errors() {
+    let cancel = AtomicBool::new(false);
+    let mut attempts = 0;
+    let busy = || {
+        rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY), None)
+    };
+    let result: Result<()> = retry_busy(&cancel, || {
+        attempts += 1;
+        if attempts == 2 {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        Err(busy())
+    });
+    assert!(result.is_err());
+    assert_eq!(attempts, 2);
+    cancel.store(false, Ordering::Relaxed);
+    let result: Result<()> = retry_busy(&cancel, || {
+        attempts += 1;
+        Err(rusqlite::Error::InvalidQuery)
+    });
+    assert!(result.is_err());
+    assert_eq!(attempts, 3);
+}
+
+#[test]
+fn metadata_pages_keep_scope_filters_order_and_early_stop() {
+    let _guard = super::TEST_INDEX.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join(super::FILE);
+    let mut q: Query = serde_json::from_value(serde_json::json!({
+        "roots":[dir.path()], "local_index":true, "mode":"local", "any":false,
+        "hidden":false, "packages":false, "case_sensitive":false, "max_depth":1,
+        "rules":[{"field":"size","op":"greater","value":"32"}]
+    }))
+    .unwrap();
+    q.index_file = Some(db.clone());
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute(
+        "INSERT INTO scopes(id,root,generation,ready) VALUES(1,?,1,1)",
+        [&q.roots[0]],
+    )
+    .unwrap();
+    let prefix = dir.path().join("item-").to_string_lossy().into_owned();
+    conn.execute(
+        "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1000)
+         INSERT INTO files(id,scope,path,depth,size,generation)
+         SELECT x,1+(x%7=0),? || x,1+(x%5=0),x%100,1 FROM n",
+        [&prefix],
+    )
+    .unwrap();
+    let expected: Vec<_> = (1..=1000)
+        .filter(|x| x % 7 != 0 && x % 5 != 0 && x % 100 > 32)
+        .map(|x| PathBuf::from(format!("{prefix}{x}")))
+        .collect();
+    assert!(expected.len() > 257);
+    for limit in [257, expected.len()] {
+        let mut paths = vec![];
+        read(&q, &Arc::new(AtomicBool::new(false)), |_, p| {
+            paths.push(p.to_owned());
+            paths.len() < limit
+        })
+        .unwrap();
+        assert_eq!(paths, expected[..limit]);
+    }
+}
+
 pub(crate) fn read(
     q: &Query,
     cancel: &Arc<AtomicBool>,
@@ -449,25 +578,37 @@ pub(crate) fn read(
     let missing = "Build the selected folders in Index & OCR first, or choose Hybrid.";
     let mut read = || -> Result<bool> {
         let mut conn = Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        conn.busy_timeout(std::time::Duration::from_millis(150))?;
-        conn.execute_batch(&format!(
-            "PRAGMA cache_size=-{}; PRAGMA temp_store=FILE",
-            q.policy.cache_mib * 1024
-        ))?;
+        conn.busy_timeout(std::time::Duration::from_millis(15))?;
+        retry_busy(cancel, || {
+            conn.execute_batch(&format!(
+                "PRAGMA cache_size=-{}; PRAGMA temp_store=FILE",
+                q.policy.cache_mib * 1024
+            ))
+        })?;
         let stop = cancel.clone();
         conn.progress_handler(2000, Some(move || stop.load(Ordering::Relaxed)))?;
         let plan = Plan::new(q);
-        let sql=format!("SELECT {key}, f.path FROM {from} WHERE f.scope=? AND f.depth<=? AND {key}>? {filters} ORDER BY {key} LIMIT 256",
-            key=plan.cursor,from=plan.from,filters=plan.filters);
-        let mut stmt = conn.prepare(&sql)?;
+        let sql = plan.sql(plan.from);
+        let mut first = retry_busy(cancel, || conn.prepare(&sql))?;
+        // A range index can quickly find a few matches, but sorting all
+        // remaining hits again on each page scales quadratically. After a
+        // full page, seek by rowid unless FTS or an equality index already
+        // gives us ordered results. Keep the same cursor and predicates.
+        let mut next = if plan.cursor == "f.id" && !plan.ordered_equality {
+            let sql = plan.sql("files f NOT INDEXED");
+            Some(retry_busy(cancel, || conn.prepare(&sql))?)
+        } else {
+            None
+        };
         for root in &q.roots {
-            let Some(scope) = conn
-                .query_row(
+            let Some(scope) = retry_busy(cancel, || {
+                conn.query_row(
                     "SELECT id FROM scopes WHERE root=? AND ready=1",
                     [root],
                     |r| r.get::<_, i64>(0),
                 )
-                .optional()?
+                .optional()
+            })?
             else {
                 return Ok(false);
             };
@@ -480,11 +621,17 @@ pub(crate) fn read(
                     Value::Integer(cursor),
                 ];
                 // Release the read lock before visiting files or storing vectors.
-                let page = stmt
-                    .query_map(params_from_iter(fixed.iter().chain(&plan.args)), |r| {
+                let stmt = if cursor == 0 {
+                    &mut first
+                } else {
+                    next.as_mut().unwrap_or(&mut first)
+                };
+                let page = retry_busy(cancel, || {
+                    stmt.query_map(params_from_iter(fixed.iter().chain(&plan.args)), |r| {
                         Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
                     })?
-                    .collect::<Result<Vec<_>>>()?;
+                    .collect::<Result<Vec<_>>>()
+                })?;
                 let end = page.len() < 256;
                 for (id, path) in page {
                     cursor = id;

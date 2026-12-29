@@ -1,12 +1,13 @@
 //! Opt-in local content index. The walk remains authoritative for visibility,
 //! file identity, access rights and rule evaluation.
+#[cfg(test)]
+mod benchmark;
 pub(crate) mod catalog;
 pub(crate) mod policy;
 use super::{Document, Fold};
 use crate::search::Query;
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use std::{
-    collections::HashSet,
     fs::Metadata,
     path::Path,
     sync::{
@@ -21,6 +22,7 @@ use std::{
 pub(crate) static TEST_INDEX: Mutex<()> = Mutex::new(());
 static ACTIVE: RwLock<()> = RwLock::new(());
 pub(crate) const FILE: &str = "content-v1.sqlite3";
+pub(super) const MAX_CACHED_TEXT: usize = 4 * 1024 * 1024;
 
 pub(crate) fn clear(path: &Path) -> Result<(), String> {
     let _guard = ACTIVE
@@ -61,7 +63,7 @@ impl State {
 
 pub(super) struct Index {
     state: Mutex<State>,
-    candidates: Option<(i64, HashSet<i64>)>,
+    candidates: Option<(i64, Vec<i64>)>,
     pub hits: AtomicUsize,
     pub failed: AtomicBool,
     pub full: AtomicBool,
@@ -112,38 +114,62 @@ fn required(q: &Query) -> Option<String> {
     {
         return None;
     }
-    q.rules.iter().find_map(|rule| {
-        // A mixed name/content rule can be satisfied by the name, leaving
-        // another rule as the only reason to read a document.
-        if !(rule.field == "content" || (rule.field == "name_or_content" && q.rules.len() == 1)) {
+    q.rules
+        .iter()
+        .filter_map(|rule| {
+            // A mixed name/content rule can be satisfied by the name, leaving
+            // another rule as the only reason to read a document.
+            if !(rule.field == "content" || (rule.field == "name_or_content" && q.rules.len() == 1))
+            {
+                return None;
+            }
+            match rule.op.as_str() {
+                "expression" if rule.field == "content" => {
+                    super::expression::prefilter(&rule.value, grams)
+                }
+                "contains" | "contains_all" | "words" => grams(&rule.value),
+                "contains_any" => alternatives(&rule.value),
+                _ => None,
+            }
+        })
+        .take(3)
+        .reduce(|a, b| format!("({a}) AND ({b})"))
+}
+
+// All alternatives need a safe filter. An omitted short term could be the
+// only match. Leave large lists to the matcher instead of growing the query.
+fn alternatives(value: &str) -> Option<String> {
+    let mut branches = Vec::new();
+    for item in value.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if branches.len() == 8 {
             return None;
         }
-        match rule.op.as_str() {
-            "expression" if rule.field == "content" => {
-                super::expression::prefilter(&rule.value, grams)
-            }
-            "contains" | "contains_all" | "words" => grams(&rule.value),
-            _ => None,
-        }
-    })
+        branches.push(format!("({})", grams(item)?));
+    }
+    (!branches.is_empty()).then(|| branches.join(" OR "))
 }
 
 fn grams(value: &str) -> Option<String> {
     normalized().with_text(value, false, |s| {
-        s.split(|c: char| !c.is_ascii_alphanumeric())
-            .filter(|s| s.len() >= 3)
-            .max_by_key(|s| s.len())
-            .map(|t| {
-                // detail=none stores just document ids. Intersect up to
-                // three trigrams to reduce reads for common prefixes.
-                let mut grams = vec![
-                    &t[..3],
-                    &t[(t.len() - 3) / 2..(t.len() - 3) / 2 + 3],
-                    &t[t.len() - 3..],
-                ];
-                grams.dedup();
-                format!("\"{}\"", grams.join("\" AND \""))
-            })
+        let tokens = s
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|s| s.len() >= 3);
+        let longest = tokens.clone().max_by_key(|s| s.len())?;
+        // A long but common word can occur in every document. Intersect
+        // trigrams of up to two other required tokens before reading bodies.
+        let mut grams = Vec::with_capacity(9);
+        for t in std::iter::once(longest)
+            .chain(tokens.filter(|t| *t != longest))
+            .take(3)
+        {
+            for offset in [0, (t.len() - 3) / 2, t.len() - 3] {
+                let gram = &t[offset..offset + 3];
+                if !grams.contains(&gram) {
+                    grams.push(gram);
+                }
+            }
+        }
+        Some(format!("\"{}\"", grams.join("\" AND \"")))
     })
 }
 
@@ -209,13 +235,15 @@ impl Index {
                     r.get(0)
                 })
                 .ok()?;
+            // FTS5 supplies rowids in order. A compact sorted list avoids
+            // allocating and rehashing a second index of candidate IDs.
             let mut query = db
-                .prepare("SELECT rowid FROM terms WHERE terms MATCH ? LIMIT 50001")
+                .prepare("SELECT rowid FROM terms WHERE terms MATCH ? ORDER BY rowid LIMIT 50001")
                 .ok()?;
             let rows = query
                 .query_map([word], |r| r.get(0))
                 .ok()?
-                .collect::<Result<HashSet<i64>>>()
+                .collect::<Result<Vec<i64>>>()
                 .ok()?;
             (rows.len() <= 50000).then_some((last, rows))
         });
@@ -282,30 +310,43 @@ impl Index {
         }
         let read = || -> Result<Lookup> {
             let state = self.state.lock().unwrap();
-            let mut query = state
-                .db
-                .prepare_cached("SELECT id FROM documents WHERE path=? AND stamp=?")?;
-            let Some(id) = query
-                .query_row(params![path.as_os_str().as_encoded_bytes(), stamp], |r| {
-                    r.get::<_, i64>(0)
-                })
-                .optional()?
-            else {
-                return Ok(Lookup::Miss);
-            };
-            if let Some((last, rows)) = &self.candidates {
-                if id <= *last && !rows.contains(&id) {
+            let path = path.as_os_str().as_encoded_bytes();
+            let body =
+                |r: &rusqlite::Row<'_>| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?));
+            let result = if let Some((last, rows)) = &self.candidates {
+                // Hybrid can often eliminate the document without fetching
+                // its body. New rows have not gone through this prefilter.
+                let Some(id) = state
+                    .db
+                    .prepare_cached("SELECT id FROM documents WHERE path=? AND stamp=?")?
+                    .query_row(params![path, stamp], |r| r.get::<_, i64>(0))
+                    .optional()?
+                else {
+                    return Ok(Lookup::Miss);
+                };
+                if id <= *last && rows.binary_search(&id).is_err() {
                     return Ok(Lookup::Reject);
                 }
-            }
-            let (text, bytes) = state
-                .db
-                .prepare_cached("SELECT body,locations FROM documents WHERE id=?")?
-                .query_row([id], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
-                })?;
-            drop(query);
+                state
+                    .db
+                    .prepare_cached("SELECT body,locations FROM documents WHERE id=?")?
+                    .query_row([id], body)
+                    .optional()?
+            } else {
+                // Local already selected candidates. Validate the stamp and
+                // fetch the body in one indexed lookup and one read snapshot.
+                state
+                    .db
+                    .prepare_cached(
+                        "SELECT body,locations FROM documents WHERE path=? AND stamp=?",
+                    )?
+                    .query_row(params![path, stamp], body)
+                    .optional()?
+            };
             drop(state);
+            let Some((text, bytes)) = result else {
+                return Ok(Lookup::Miss);
+            };
             Ok(match serde_json::from_slice(&bytes) {
                 Ok(locations) => Lookup::Found(Document { text, locations }),
                 Err(_) => Lookup::Miss,
@@ -325,7 +366,7 @@ impl Index {
     }
 
     pub(super) fn store(&self, path: &Path, stamp: &str, doc: &Document) {
-        if !self.writable() || doc.locations.incomplete || doc.text.len() > 4 * 1024 * 1024 {
+        if !self.writable() || doc.locations.incomplete || doc.text.len() > MAX_CACHED_TEXT {
             return;
         }
         let Ok(loc) = serde_json::to_vec(&doc.locations) else {
@@ -554,6 +595,67 @@ mod prefilter_tests {
             "rules":[{"field":"content","op":"expression","value":value}]
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn selective_queries_preserve_all_safe_alternatives_and_fragment_order() {
+        use crate::matcher::content::maintenance::build_fixture;
+        let _guard = TEST_INDEX.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join(FILE);
+        let root = dir.path().join("files");
+        std::fs::create_dir(&root).unwrap();
+        for (name, text) in [
+            ("atlas-annual.TXT", "annual\nATLAS"),
+            ("annual-report.md", "Annual report"),
+            ("other.csv", "it"),
+        ] {
+            std::fs::write(root.join(name), text).unwrap();
+        }
+        build_fixture(&db, std::slice::from_ref(&root), Default::default());
+        let mut q = request("annual");
+        q.roots.push(root.to_string_lossy().into_owned());
+        q.index_file = Some(db);
+        q.local_index = true;
+        let read = |q: &Query| {
+            let mut names = vec![];
+            catalog::read(q, &std::sync::Arc::new(AtomicBool::new(false)), |_, p| {
+                names.push(p.file_name().unwrap().to_string_lossy().into_owned());
+                true
+            })
+            .unwrap();
+            names.sort();
+            names
+        };
+        for (field, op) in [
+            ("name", "words"),
+            ("name", "contains_all"),
+            ("content", "contains"),
+        ] {
+            q.rules[0].field = field.into();
+            q.rules[0].op = op.into();
+            q.rules[0].value = "Annual atlas".into();
+            assert_eq!(read(&q), ["atlas-annual.TXT"]);
+        }
+        q.rules[0].op = "contains_any".into();
+        q.rules[0].value = "atlas, report".into();
+        assert_eq!(read(&q), ["annual-report.md", "atlas-annual.TXT"]);
+        q.rules.push(request("report").rules.remove(0));
+        assert_eq!(read(&q), ["annual-report.md"]);
+        q.rules.pop();
+        q.rules[0].value = "atlas, it".into();
+        assert!(required(&q).is_none());
+        assert_eq!(read(&q).len(), 3);
+        q.rules[0].field = "extension".into();
+        q.rules[0].op = "equals_any".into();
+        q.rules[0].value = " Txt, , CSV,txt,".into();
+        assert_eq!(read(&q), ["atlas-annual.TXT", "other.csv"]);
+        q.case_sensitive = true;
+        assert_eq!(
+            read(&q).len(),
+            4,
+            "fall back to the full catalog including its root"
+        );
     }
 
     #[test]

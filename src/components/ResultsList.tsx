@@ -29,6 +29,23 @@ const ROW_HEIGHTS = {
 };
 const dates = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 
+export function RankingPreview({ rows }: { rows: FileRow[] }) {
+  return <div className="ranking-preview">
+    <h2>Best matches so far</h2>
+    <p>Ranking is still changing. Stop to work with the current matches.</p>
+    <ol>
+      {rows.map(file => <li className="filename" key={file.path} title={file.path}>
+        <FileIcon file={file} />
+        <span className="filename-text">
+          <b dir="auto">{file.name}</b>
+          {file.previews?.[0] ? <InlinePreview preview={file.previews[0]} /> : <small dir="auto">{file.path}</small>}
+        </span>
+        {file.similarity != null && <span>{Math.round(file.similarity * 100)}%</span>}
+      </li>)}
+    </ol>
+  </div>;
+}
+
 function InlinePreview({ preview }: { preview: MatchPreview }) {
   // Keep virtualized rows on one line. The inspector preserves the original
   // whitespace for reading and copying the excerpt.

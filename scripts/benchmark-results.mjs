@@ -55,9 +55,12 @@ const { createElement } = await import('react');
 const { createRoot } = await import('react-dom/client');
 let listener, id, exported;
 const { AppLayout } = loadComponents(resolve(project, 'src/components/AppLayout.tsx'), {
-  '@tauri-apps/api/core': { invoke: async (command, args) => {
+  '@tauri-apps/api/core': { Channel: class { constructor(handler) { this.onmessage = handler; } }, invoke: async (command, args) => {
     if (command === 'home') return '/sample';
-    if (command === 'search') id = args.id;
+    if (command === 'search') {
+      id = args.id;
+      if (args.results) listener = ({ payload }) => args.results.onmessage(payload.event);
+    }
     if (command === 'export_csv') exported = args.rows;
   } },
   '@tauri-apps/api/event': { listen: async (_, receive) => { listener = receive; return () => {}; } },

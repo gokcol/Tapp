@@ -16,16 +16,15 @@ const types = { html: 'text/html', js: 'text/javascript', css: 'text/css', png: 
 function mockDesktop() {
   localStorage.setItem('myfind-appearance', JSON.stringify({ text: 'extra' }));
   const callbacks = [];
-  let receive;
   let failedOnce = false;
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
+    unregisterCallback: () => {},
     transformCallback: callback => callbacks.push(callback) - 1,
     async invoke(cmd, args) {
       switch (cmd) {
         case 'home': return '/sample';
         case 'plugin:event|listen':
-          if (args.event === 'search-update') receive = callbacks[args.handler];
           return args.handler;
         case 'document_tools': return { languages: ['eng'], pdf: true };
         case 'model_packs': return { compact: true, precision: true };
@@ -39,7 +38,7 @@ function mockDesktop() {
         case 'search': {
           const rows = [{ name: 'Sample.pdf', path: '/sample/Sample.pdf', kind: 'file',
             extension: 'pdf', size: 1000, created: 1, modified: 1, accessed: 1 }];
-          const send = event => receive({ payload: { id: args.id, event } });
+          const send = message => args.results.onmessage(message);
           send({ type: 'batch', rows, scanned: 1, source: 'scan' });
           send({ type: 'done', count: 1, seconds: 0, warnings: [] });
         }

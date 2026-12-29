@@ -1,15 +1,14 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { ArrowLeft, BookOpenText, Check, ListFilter, Download, List, PanelRight, Plus, Search, ShieldCheck, X } from 'lucide-react';
 import { Brand, SavedItems, WorkspaceBar } from './WorkspaceBar';
-import { indexHealth, IndexHealth, SearchStatistics, type Metrics } from './PerformanceStatus';
+import { indexHealth, IndexHealth, LiveStatistics, SearchStatistics, type Metrics } from './PerformanceStatus';
 import { DocumentSettings } from './DocumentSettings';
 import { SearchBar } from './SearchBar';
 import { RuleEditor } from './RuleEditor';
-import { ResultsList } from './ResultsList';
+import { RankingPreview, ResultsList } from './ResultsList';
 import { Explore } from './Explore';
 import { WithinResults } from './WithinResults';
 import { FileDetails } from './FileDetails';
@@ -24,8 +23,13 @@ import { isContentField, searchRules, type CustomFilter } from '../filterRules';
 import { readFolders, uniqueFolders, pathKey, containingFolder, FOLDER_LIMIT } from '../locations.mjs';
 import { emptyView, exportRows, updateView } from '../resultView';
 import { APPEARANCE_KEY, Appearance, displayAppearance, readAppearance } from '../appearance';
-import { PERFORMANCE_KEY, readPerformance, resourceOptions } from '../performance';
+import { PERFORMANCE_KEY, currentPreset, readPerformance, resourceOptions } from '../performance';
 import { AppearanceDialog } from './AppearanceDialog';
+
+type SearchEvent =
+  | { type: 'batch'; rows: Row[]; provisional?: Row[]; scanned: number; source: string }
+  | { type: 'done'; count: number; scanned: number; cancelled: boolean; seconds: number;
+      limited: boolean; reused: number; skipped: number; warnings: string[] };
 
 type PendingResults = {
   visit?: Visit;
@@ -42,7 +46,8 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   const [favorites, setFavorites] = useState<string[]>(() => readFolders('myfind-favorites'));
   const [recent, setRecent] = useState<string[]>(() => readFolders('myfind-recent'));
   const [view, dispatch] = React.useReducer(updateView, emptyView);
-  const { rows, filter, sort, ascending } = view;
+  const { sorted: rows, filter, sort, ascending } = view;
+  const [ranking, setRanking] = useState<Row[]>([]);
   const [performance, setPerformance] = useState(readPerformance);
   const [appearance, setAppearance] = useState(readAppearance);
   const [showDetails, setShowDetails] = useState(true);
@@ -165,11 +170,16 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
     invoke<string>('home').then(h => setRoots(current => current.length ? current : h ? [h] : []))
       .catch(e => setStatus(String(e)));
 
-    let dispose: (() => void) | undefined;
-    let active = true;
+    setReady(true);
+    return () => { jobRef.current = ''; discardPending(); };
+  }, [discardPending]);
 
+  // A stable callback keeps old result lists out of the per-job channel.
+  const receiveEvent = React.useCallback((id: string, e: SearchEvent) => {
+    const batch = pending.current;
+    if (!batch || id !== jobRef.current) return;
     function publish(batch: PendingResults, finished = false) {
-      if (!active || pending.current !== batch) return;
+      if (pending.current !== batch) return;
       clearTimeout(batch.timer);
       batch.timer = undefined;
       if (batch.rows.length) {
@@ -180,42 +190,38 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
       if (!finished) setStatus(`${batch.scanned.toLocaleString()} entries checked · ${batch.source}`);
     }
 
-    listen<any>('search-update', ({ payload }) => {
-      const batch = pending.current;
-      if (!active || !batch || payload.id !== jobRef.current) return;
-      const e = payload.event;
-
-      if (e.type === 'batch') {
-        batch.rows.push(...e.rows);
-        batch.scanned = e.scanned;
-        batch.source = e.source;
-        // Show the first matches immediately. Combine subsequent bursts into
-        // one update per interval, including progress-only events.
-        if (!batch.published && batch.rows.length) publish(batch);
-        else batch.timer ??= setTimeout(() => publish(batch), batch.published >= 10_000 ? 200 : PUBLISH_INTERVAL);
-      } else if (e.type === 'done') {
-        publish(batch, true);
-        pending.current = null;
-        const visit = batch.visit;
-        if (visit && !e.cancelled) setHistory(current => rememberSearch(current, visit));
-        setMetrics({ ms: Math.round(e.seconds * 1000), scanned: e.scanned ?? batch.scanned, reused: e.reused ?? 0 });
-        setPhase(e.cancelled ? 'stopped' : 'finished');
-        setStatus(
-          `${e.cancelled ? 'Stopped' : jobRefOptions.current.live ? 'Preview' : 'Finished'} · ${e.count.toLocaleString()} ${e.count === 1 ? 'match' : 'matches'} · ${e.seconds.toFixed(1)}s` +
-          (e.reused ? ' · ' + e.reused.toLocaleString() + ' reused' : '') +
-          (e.skipped ? ` · ${e.skipped} inaccessible ${e.skipped === 1 ? 'entry' : 'entries'}` : '') +
-          (e.limited ? ' · ' + jobRefOptions.current.result_limit.toLocaleString() + ' result limit reached' : '') +
-          (e.warnings.length ? ' · ' + e.warnings.join(' ') : '') +
-          (jobRefOptions.current.live ? ' · Local preview · Enter for full search' :
-            jobRefOptions.current.mode === 'local' ? ' · Local snapshot only' : '') +
-          (jobRefOptions.current.mode === 'fast' ? ' · Indexed coverage only' : '')
-        );
-      }
-    }).then(f => { if (active) { dispose = f; setReady(true); } else f(); })
-      .catch(e => setStatus(String(e)));
-
-    return () => { active = false; jobRef.current = ''; discardPending(); dispose?.(); };
-  }, [discardPending]);
+    if (e.type === 'batch') {
+      // Provisional rows are an independent snapshot. They never enter
+      // exports, search history or final results (including on Stop).
+      if (e.provisional) setRanking(e.provisional);
+      batch.rows.push(...e.rows);
+      batch.scanned = e.scanned;
+      batch.source = e.source;
+      // Show the first matches immediately. Combine subsequent bursts into
+      // one update per interval, including progress-only events.
+      if (!batch.published && batch.rows.length) publish(batch);
+      else batch.timer ??= setTimeout(() => publish(batch),
+        batch.published >= 25_000 ? 320 : batch.published >= 10_000 ? 200 : PUBLISH_INTERVAL);
+    } else if (e.type === 'done') {
+      publish(batch, true);
+      setRanking([]);
+      pending.current = null;
+      const visit = batch.visit;
+      if (visit && !e.cancelled) setHistory(current => rememberSearch(current, visit));
+      setMetrics({ ms: Math.round(e.seconds * 1000), scanned: e.scanned ?? batch.scanned, reused: e.reused ?? 0 });
+      setPhase(e.cancelled ? 'stopped' : 'finished');
+      setStatus(
+        `${e.cancelled ? 'Stopped' : jobRefOptions.current.live ? 'Preview' : 'Finished'} · ${e.count.toLocaleString()} ${e.count === 1 ? 'match' : 'matches'} · ${e.seconds.toFixed(1)}s` +
+        (e.reused ? ' · ' + e.reused.toLocaleString() + ' reused' : '') +
+        (e.skipped ? ` · ${e.skipped} inaccessible ${e.skipped === 1 ? 'entry' : 'entries'}` : '') +
+        (e.limited ? ' · ' + jobRefOptions.current.result_limit.toLocaleString() + ' result limit reached' : '') +
+        (e.warnings.length ? ' · ' + e.warnings.join(' ') : '') +
+        (jobRefOptions.current.live ? ' · Local preview · Enter for full search' :
+          jobRefOptions.current.mode === 'local' ? ' · Local snapshot only' : '') +
+        (jobRefOptions.current.mode === 'fast' ? ' · Indexed coverage only' : '')
+      );
+    }
+  }, []);
 
   const stopSearch = async () => {
     try { await invoke('cancel', { id: jobRef.current }); } catch (e) { setStatus(String(e)); }
@@ -242,6 +248,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
 
   function clearResults(relevance = false) {
     discardPending();
+    setRanking([]);
     setMetrics(undefined);
     dispatch({ type: 'clear', relevance });
     setSelected(null);
@@ -363,7 +370,8 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
     try {
       const target = refine ? { within: filteredRows.map(row => row.path) } :
         related ? { related: fileMetadata(related) } : live ? { live_preview: true } : {};
-      await invoke('search', { id, query: { ...request, ...target } });
+      const results = new Channel<SearchEvent>(receiveEvent.bind(null, id));
+      await invoke('search', { id, results, query: { ...request, ...target } });
       if (!live && !secondary && jobRef.current === id) rememberFolders(roots);
     } catch (e) {
       if (jobRef.current !== id || !pending.current) return;
@@ -468,7 +476,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   const exportResults = async () => {
     try {
       const p = await save({ defaultPath: 'tapp-find-results.csv', filters: [{ name: 'CSV', extensions: ['csv'] }] });
-      if (p) { await invoke('export_csv', { path: p, rows: exportRows(base?.similar ? { ...view, rows: filteredRows, filter: '' } : view) }); setStatus('Results exported'); }
+      if (p) { await invoke('export_csv', { path: p, rows: exportRows(base?.similar ? { ...view, groups: [filteredRows], filter: '' } : view) }); setStatus('Results exported'); }
     } catch (e) { setStatus(String(e)); }
   };
 
@@ -616,7 +624,8 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
             folderSizes={jobRefOptions.current.calculate_folder_sizes}
             selected={selected} setSelected={setSelected} busy={busy} actions={actions} compact={compact}
             focusFirst={focusFirst} searchId={jobRef.current + filter}
-            emptyState={filteredRows.length ? null : <EmptyResults phase={phase} filtered={!!filter && !!rows.length} dirty={dirty}
+            emptyState={filteredRows.length ? null : busy && !rows.length && ranking.length
+              ? <RankingPreview rows={ranking} /> : <EmptyResults phase={phase} filtered={!!filter && !!rows.length} dirty={dirty}
               smart={draft.scope === 'smart'} documents={draft.scope === 'smart'
                 ? !query.rules.length || query.rules.some(rule => isContentField(rule.field))
                 : draft.scope === 'content' || draft.scope === 'meaning' || draft.scope === 'expression'}
@@ -630,6 +639,8 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
             folderSizes={jobRefOptions.current.calculate_folder_sizes} />}
         </div>
 
+        {performance.statistics && busy && !jobRefOptions.current.live &&
+          <LiveStatistics key={jobRef.current} pending={pending} preset={currentPreset(performance) ?? 'Custom'} />}
         {performance.statistics && metrics && <SearchStatistics metrics={metrics} />}
         <footer role="status">
           <span title={status}>{status}</span>

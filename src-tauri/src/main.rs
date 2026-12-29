@@ -10,18 +10,16 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
 };
-use tauri::{Emitter, Manager};
+use tauri::{
+    ipc::{Channel, IpcResponse},
+    Emitter, Manager,
+};
 use tauri_plugin_opener::OpenerExt;
 #[derive(Default)]
 struct Jobs {
     current: Mutex<Option<(String, Arc<AtomicBool>)>>,
     gate: Arc<Mutex<()>>,
     preview: Mutex<Option<Arc<AtomicBool>>>,
-}
-#[derive(Clone, serde::Serialize)]
-struct SearchUpdate<'a> {
-    id: &'a str,
-    event: search::SearchEvent<'a>,
 }
 #[tauri::command]
 fn home() -> String {
@@ -147,6 +145,7 @@ async fn search(
     jobs: tauri::State<'_, Jobs>,
     query: search::Query,
     id: String,
+    results: Channel,
 ) -> Result<(), String> {
     let mut query = query;
     prepare_index(&app, &mut query);
@@ -161,10 +160,18 @@ async fn search(
             return Err("Search cancelled.".to_owned());
         }
         let matcher = search::prepare(&query, &flag)?;
-        search::run(query, matcher, flag, |event| {
-            let _ = app.emit("search-update", SearchUpdate { id: &id, event });
+        // Channel sends large batches as data instead of evaluating a new
+        // JavaScript program for each batch. Fail the job if delivery stops.
+        let mut delivery = Ok(());
+        search::run(query, matcher, flag.clone(), |event| {
+            if delivery.is_ok() {
+                delivery = event.body().and_then(|body| results.send(body));
+                if delivery.is_err() {
+                    flag.store(true, Ordering::Relaxed);
+                }
+            }
         });
-        Ok(())
+        delivery.map_err(|err| err.to_string())
     })
     .await
     .map_err(|e| e.to_string())?

@@ -54,6 +54,35 @@ export function IndexHealth({ folders, budget, suspended, onOpen }: {
 }
 
 export type Metrics = { ms: number; scanned: number; reused: number };
+// Keep sampling entirely outside the result renderer. Short searches finish
+// before the first tick. Never enqueue requests while a sample is in flight.
+export function LiveStatistics({ pending, preset }: {
+  pending: React.RefObject<{ scanned: number } | null>; preset: string;
+}) {
+  const [sample, setSample] = useState<{ seconds: number; scanned: number; memory?: number }>();
+  useEffect(() => {
+    const start = performance.now();
+    let active = true;
+    async function update() {
+      if (!active || !pending.current) return;
+      if (document.visibilityState !== 'hidden') {
+        const memory = await invoke<number | null>('process_memory').catch(() => null);
+        if (!active || !pending.current) return;
+        setSample({ seconds: Math.floor((performance.now() - start) / 1000),
+          scanned: pending.current.scanned, memory: memory ?? undefined });
+      }
+      timer = setTimeout(update, 1000);
+    }
+    let timer = setTimeout(update, 1000);
+    return () => { active = false; clearTimeout(timer); };
+  }, [pending]);
+  if (!sample) return null;
+  return <div className="search-statistics" title="Native memory excludes the web view.">
+    {sample.seconds}s · {sample.scanned.toLocaleString()} checked
+    {sample.memory && ' · ' + fileSize(sample.memory) + ' native memory'} · {preset}
+  </div>;
+}
+
 export function SearchStatistics({ metrics }: { metrics: Metrics }) {
   const [memory, setMemory] = useState<number>();
   useEffect(() => {

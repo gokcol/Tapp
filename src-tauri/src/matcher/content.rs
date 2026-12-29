@@ -1,4 +1,5 @@
-//! Read a supported document at most once per search, after cheaper checks.
+//! Open a supported document only after cheaper checks. Stream eligible text
+//! queries, rewinding the same handle if complete decoding is required.
 //! Only short original-text excerpts cross the webview boundary.
 use super::{Candidate, Fold, Matcher};
 mod archive;
@@ -14,6 +15,7 @@ mod office;
 mod pdf;
 pub(crate) mod semantic;
 mod sheets;
+mod stream;
 use crate::search::{entry, FileEntry, Rule};
 use rayon::prelude::*;
 use regex::{Regex, RegexBuilder};
@@ -33,6 +35,8 @@ const MAX_TEXT: usize = 16 * 1024 * 1024;
 // Search rows only display their first hit. The inspector requests a page
 // explicitly (including offset zero), without increasing the per-row payload.
 const MATCH_PAGE_SIZE: usize = 5;
+const PREVIEW_BEFORE: usize = 60;
+const PREVIEW_AFTER: usize = 72;
 
 #[derive(Clone, Copy)]
 struct PreviewWindow {
@@ -42,6 +46,18 @@ struct PreviewWindow {
 }
 
 impl PreviewWindow {
+    fn new(requested: Option<usize>) -> Self {
+        Self {
+            skip: requested.unwrap_or_default(),
+            remaining: if requested.is_some() {
+                MATCH_PAGE_SIZE
+            } else {
+                1
+            },
+            page_map: requested.is_some(),
+        }
+    }
+
     fn take(&mut self) -> bool {
         if self.skip > 0 {
             self.skip -= 1;
@@ -111,6 +127,8 @@ pub(super) struct ContentRule {
     regex: bool,
     require_all: bool,
     patterns: Vec<Regex>,
+    // Upper bound on non-whitespace characters consumed by a literal hit.
+    literal_width: Option<usize>,
     meaning: Option<semantic::Meaning>,
     expression: Option<expression::Expression>,
 }
@@ -138,6 +156,7 @@ impl ContentRule {
                 regex,
                 require_all: false,
                 patterns: Vec::new(),
+                literal_width: None,
                 meaning: None,
                 expression: Some(expression::Expression::compile(&rule.value, fold)?),
             });
@@ -161,6 +180,7 @@ impl ContentRule {
                 regex,
                 require_all: false,
                 patterns: Vec::new(),
+                literal_width: None,
                 meaning: Some(meaning),
                 expression: None,
             });
@@ -214,6 +234,7 @@ impl ContentRule {
             negative,
             regex,
             require_all: matches!(op, "words" | "contains_all"),
+            literal_width: matches!(op, "contains" | "not_contains").then_some(value.len()),
             patterns,
         })
     }
@@ -288,6 +309,7 @@ impl Matcher {
             regex: false,
             require_all: false,
             patterns: Vec::new(),
+            literal_width: None,
             meaning: Some(meaning),
             expression: None,
         });
@@ -331,6 +353,19 @@ impl ReadTask<'_> {
             Some(local::Lookup::Found(doc)) => doc,
             _ if matcher.cached_only => return Ok((None, false)),
             _ => {
+                // Only cacheable misses require the full text for storage.
+                let cache = key.as_ref().is_some_and(|(i, _)| i.writable());
+                if stream::eligible(&self.ext, actual.len(), &self.rules, cache) {
+                    match stream::search(&file, self.rules[0], &matcher.fold, offset, cancel)? {
+                        stream::Outcome::Miss => return Ok((None, false)),
+                        stream::Outcome::Hit(matches) => {
+                            let mut row = entry(&self.path, &self.meta);
+                            row.matches = matches;
+                            return Ok((Some(row), false));
+                        }
+                        stream::Outcome::Fallback => (),
+                    }
+                }
                 let doc = std::panic::catch_unwind(|| {
                     Document::read(&file, &actual, &self.ext, &matcher.ocr, cancel)
                 })
@@ -392,6 +427,8 @@ impl ReadTask<'_> {
 
 pub struct DocumentScan<'a> {
     pool: Option<rayon::ThreadPool>,
+    workers: usize,
+    pressure: crate::resources::Pressure,
     index: Option<local::Index>,
     requested: bool,
     batch: Vec<ReadTask<'a>>,
@@ -430,23 +467,17 @@ impl<'a> DocumentScan<'a> {
         } else {
             1
         };
-        let pool = if workers > 1 {
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(workers)
-                .build()
-                .ok()
-        } else {
-            None
-        };
         Self {
             matcher,
             cancel,
-            capacity: if pool.is_some() {
+            capacity: if workers > 1 {
                 (workers * 2).min(limit)
             } else {
                 1
             },
-            pool,
+            pool: None,
+            workers,
+            pressure: Default::default(),
             index,
             requested,
             batch: Vec::new(),
@@ -627,12 +658,32 @@ impl<'a> DocumentScan<'a> {
         }
     }
 
+    // Build readers only for a parallel batch. A pressure warning switches
+    // the next batch to serial reads and drops the workers' private scratch
+    // space. Recreate them on demand once memory pressure subsides.
+    fn adapt_readers(&mut self, high: bool) {
+        if high {
+            self.pool = None;
+        } else if self.pool.is_none() && self.workers > 1 {
+            self.pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(self.workers)
+                .build()
+                .ok();
+            if self.pool.is_none() {
+                self.capacity = 1;
+            }
+        }
+    }
+
     pub fn flush(
         &mut self,
         emit: &mut impl FnMut(Option<FileEntry>, &'static str) -> bool,
     ) -> bool {
         if self.batch.is_empty() {
             return true;
+        }
+        if self.batch.len() > 1 || self.pool.is_some() {
+            self.adapt_readers(self.pressure.high());
         }
         let read =
             |task: &ReadTask| task.read(self.matcher, self.index.as_ref(), self.cancel, None);
@@ -801,6 +852,13 @@ impl Document {
             }
             data.extend_from_slice(&buffer[..n]);
         }
+        if crate::document::plain_text(ext) {
+            return Self {
+                text: crate::document::into_text(data, cancel)?,
+                locations: Locations::default(),
+            }
+            .finish();
+        }
         Self::decode(&data, ext, language, cancel)
     }
 
@@ -843,20 +901,13 @@ impl Document {
         passages: &[u8],
         requested: Option<usize>,
     ) -> Option<Option<Box<Matches>>> {
-        let mut window = PreviewWindow {
-            skip: requested.unwrap_or_default(),
-            remaining: if requested.is_some() {
-                MATCH_PAGE_SIZE
-            } else {
-                1
-            },
-            page_map: requested.is_some() && self.locations.members.is_empty(),
-        };
+        let mut window = PreviewWindow::new(requested);
         if self.locations.members.is_empty() {
             return self
                 .section()
                 .evaluate(rules, matcher, cancel, passages, &mut window);
         }
+        window.page_map = false;
         // Every member is its own document. Neither phrases nor AND/NEAR
         // expressions can span unrelated files inside the same archive.
         let mut combined = Matches::default();
@@ -1091,17 +1142,25 @@ impl Section<'_> {
     }
 
     fn excerpt(&self, range: Range<usize>) -> Preview {
+        self.excerpt_with_lines(range, 0)
+    }
+
+    fn excerpt_with_lines(&self, range: Range<usize>, lines_before: usize) -> Preview {
         let prefix = &self.text[..range.start];
         let location = self.location(range.start, || {
-            prefix.bytes().filter(|&b| b == b'\n').count() + 1
+            lines_before + prefix.bytes().filter(|&b| b == b'\n').count() + 1
         });
-        let start = prefix.char_indices().rev().nth(59).map_or(0, |(i, _)| i);
+        let start = prefix
+            .char_indices()
+            .rev()
+            .nth(PREVIEW_BEFORE - 1)
+            .map_or(0, |(i, _)| i);
         let hit = &self.text[range.clone()];
         let end = hit.char_indices().nth(96).map_or(hit.len(), |(i, _)| i);
         let suffix = &self.text[range.end..];
         let stop = suffix
             .char_indices()
-            .nth(72)
+            .nth(PREVIEW_AFTER)
             .map_or(suffix.len(), |(i, _)| i);
         let mut before = prefix[start..].trim_start().to_owned();
         let mut hit = hit[..end].to_owned();

@@ -25,12 +25,36 @@ pub(crate) fn check(cancel: &AtomicBool) -> Result<(), &'static str> {
     Ok(())
 }
 
+pub(crate) fn plain_text(ext: &str) -> bool {
+    matches!(
+        ext,
+        "txt" | "md" | "markdown" | "csv" | "tsv" | "log" | "rst" | "json"
+    )
+}
+
+// Files read directly from disk already own the bytes. Keep that allocation
+// for UTF-8, including when a complex query needs the complete document.
+pub(crate) fn into_text(mut data: Vec<u8>, cancel: &AtomicBool) -> Result<String, &'static str> {
+    check(cancel)?;
+    let (encoding, skip) = Encoding::for_bom(&data).unwrap_or((UTF_8, 0));
+    if encoding != UTF_8 {
+        return Ok(decode(&data, cancel)?.into_owned());
+    }
+    if data.len() - skip > LIMIT {
+        return Err("too large");
+    }
+    if skip > 0 {
+        data.drain(..skip);
+    }
+    let text = String::from_utf8(data).map_err(|_| "unreadable")?;
+    validate_text(&text, cancel)?;
+    Ok(text)
+}
+
 pub fn extract(data: &[u8], ext: &str, cancel: &AtomicBool) -> Result<String, &'static str> {
     check(cancel)?;
     let text = match ext {
-        "txt" | "md" | "markdown" | "csv" | "tsv" | "log" | "rst" | "json" => {
-            decode(data, cancel)?.into_owned()
-        }
+        _ if plain_text(ext) => decode(data, cancel)?.into_owned(),
         "docx" => docx(data, cancel)?,
         _ => return Err("unreadable"),
     };
@@ -75,6 +99,11 @@ pub(crate) fn decode<'a>(
         }
         Cow::Owned(output)
     };
+    validate_text(&text, cancel)?;
+    Ok(text)
+}
+
+pub(crate) fn validate_text(text: &str, cancel: &AtomicBool) -> Result<(), &'static str> {
     for block in text.as_bytes().chunks(CHUNK) {
         check(cancel)?;
         if block
@@ -84,7 +113,7 @@ pub(crate) fn decode<'a>(
             return Err("unreadable");
         }
     }
-    Ok(text)
+    Ok(())
 }
 
 fn docx(data: &[u8], cancel: &AtomicBool) -> Result<String, &'static str> {
@@ -264,6 +293,18 @@ mod tests {
         let mut bytes = vec![0xff, 0xfe];
         bytes.extend(large.encode_utf16().flat_map(u16::to_le_bytes));
         assert_eq!(extract(&bytes, "txt", &ACTIVE).unwrap(), large);
+    }
+
+    #[test]
+    fn owned_text_reuses_utf8_bytes_and_rejects_control_characters() {
+        for bytes in ["ordinary text", "\u{feff}Straße", "İstanbul,ŋ\nfrançais,🙂"] {
+            let data = bytes.as_bytes().to_vec();
+            let ptr = data.as_ptr();
+            let text = into_text(data, &ACTIVE).unwrap();
+            assert_eq!(text.as_ptr(), ptr);
+            assert_eq!(text, decode(bytes.as_bytes(), &ACTIVE).unwrap());
+        }
+        assert_eq!(into_text(b"bad\0text".to_vec(), &ACTIVE), Err("unreadable"));
     }
 
     #[test]

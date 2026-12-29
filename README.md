@@ -1,8 +1,8 @@
-# Tapp Find 2.1.0
+# Tapp Find 2.2.0
 
 **File & Content Search**
 
-[Version 2.1.0](docs/release-2.1.0.md) adds recent searches, performance presets and index status in the workspace. Content results carry a single initial excerpt, and background indexing can pick up after an interruption.
+[Version 2.2.0](docs/release-2.2.0.md) starts Hybrid scans immediately, searches large text files in smaller blocks and shows early results while ranking documents. [Performance comparison with v2.1](docs/benchmarks-2.2.0.md).
 
 A local desktop file finder for macOS, Windows, and Linux. Built with Rust, Tauri 2, React, and TypeScript.
 
@@ -104,7 +104,7 @@ The parser recognizes one format, one explicit size comparison and one date wind
 
 - Without a model, Smart ranks nearby terms and recognizes common equivalents across the five languages. The built-in dictionary covers 32 groups, including travel, invoices, security audits and some country names. Other topics depend on the actual words.
 - With a model, Smart also finds passages by meaning, including across languages. Exact wording gets the highest keyword score. The percentages show how strongly a passage matches the query. Smart keyword matching ignores case and accents.
-- Live Smart previews use keywords only. Press **Enter** to include meaning. For ranked searches with a smaller result limit, Tapp Find scans the scope before returning the best matches. The default 50,000-result ceiling and live preview limits still stop the scan early.
+- Live Smart previews use keywords only. Press **Enter** to include meaning. For Smart, Meaning and related searches with a smaller result limit, **Best matches so far** shows up to eight provisional results while ranking continues. Wait for the final list, or press Stop to work with the strongest matches found so far. The default 50,000-result ceiling and live preview limits still stop the scan early.
 
 #### Find related documents
 
@@ -147,11 +147,11 @@ In **Index & OCR**, choose a preset and click **Apply**. Start with **Balanced**
 | **Balanced** | 2 | 4 MiB | Yields to searches, match previews and Explore | 400 ms |
 | **Performance** | 4 | 8 MiB | Can run alongside foreground work | 200 ms |
 
-Changing presets preserves your storage budget and exclusions. Live delays apply only if **Search as you type** is already enabled. All three presets pause background indexing when the system reports high memory pressure and resume when it eases. The cache setting is a target per database connection. Total app memory also depends on document sizes, results and the interface.
+Changing presets preserves your storage budget and exclusions. Live delays apply only if **Search as you type** is already enabled. Under memory pressure, all presets pause background indexing and switch document reads to one at a time. Parallel reads resume as needed when pressure subsides. The cache setting is a target per database connection. Total app memory also depends on document sizes, results and the interface.
 
 For optional offline models, Eco reads vectors as needed, saving about 8 MiB. Balanced releases the model when a search finishes. Performance can keep one model available for up to 30 seconds after its last use. Memory pressure ends that reuse early.
 
-Enable **Show search statistics**, click **Apply** and run a search to see elapsed time, entries checked and cached documents reused. Where available, **native memory** shows the resident memory of the native process when the search finishes. It excludes separate webview processes and can miss earlier peaks.
+Enable **Show search statistics**, click **Apply** and run a search to see elapsed time, entries checked and cached documents reused. During longer searches the statistics line updates once a second while visible. Where available, **native memory** shows the resident memory of the native process during the scan and at completion. It excludes separate webview processes and can miss earlier peaks.
 
 **Managing the index**
 
@@ -168,6 +168,8 @@ Enable **Show search statistics**, click **Apply** and run a search to see elaps
 
 - **Text recognition** lists installed Tesseract languages. Choose one for this session. Tesseract reads supported images and Poppler's `pdftoppm` renders PDF pages with no extracted text. Both programs run locally and are optional. On macOS and Linux the app checks `/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`. On Windows it checks `Tesseract-OCR`, `poppler/Library/bin` and `poppler/bin` under Program Files. OCR can misread text, especially with faint scans or an incorrect language. Scans inside pages that also contain native text may be missed.
 - OCR runs serially, with a maximum of 24 megapixels per image, 50 OCR pages per PDF and 25 seconds per tool invocation. If recognition stops partway through a PDF, available text can still produce positive matches. The app flags incomplete OCR and avoids caching the partial result.
+
+Direct searches for a phrase or exclusion in large plain-text files can read in 64 KiB blocks, with overlap to catch matches across boundaries. More complex searches, some languages and encodings, and documents being added to the cache use the full reader.
 
 Limits per document are 32 MiB of input and 16 MiB of extracted UTF-8 text. DOCX body XML and individual PDF decompression operations have a 16 MiB limit. PDF files and presentations are limited to 2,000 pages or slides. Spreadsheets are limited to 1,024 sheets and 250,000 nonempty cells. Large or unusually sparse legacy workbooks may be skipped. The status bar summarizes skipped documents. Excerpts stay out of CSV exports and saved searches. Saving a search or filter retains your query or rules locally.
 
@@ -187,7 +189,7 @@ Open **Rules → Search options** to include hidden items, package contents or t
 
 ### Search modes
 
-- **Hybrid** uses the native index and a folder scan. Content searches run both concurrently.
+- **Hybrid** scans folders immediately. On Mac and Windows the system index can suggest early matches in parallel. The scan still works without an index. If you limit results, the first files found can vary between searches.
 - **Local** uses only completed Tapp Find snapshots on all three platforms. Recently added or changed files may be missing until refresh.
 - **Fast** uses the native index only for filename and metadata searches. It may miss unindexed files.
 - **Thorough** scans the filesystem on every platform.

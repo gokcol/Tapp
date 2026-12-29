@@ -4,6 +4,7 @@ use std::io::{BufRead, BufReader};
 mod windows_index;
 #[cfg(windows)]
 use windows_index::index;
+mod hybrid;
 mod priority;
 mod ranked;
 use crate::matcher::{
@@ -387,6 +388,11 @@ fn index(
     cancel: &AtomicBool,
     mut visit: impl FnMut(&Path) -> bool,
 ) -> Result<(), String> {
+    #[cfg(test)]
+    if root.ends_with("tapp-test-slow-index") {
+        std::thread::sleep(Duration::from_millis(250));
+        return Ok(());
+    }
     use std::process::{Command, Stdio};
     let mut command = Command::new("/usr/bin/mdfind");
     let query = term.map_or_else(
@@ -480,6 +486,7 @@ fn scan(
     root: &Path,
     q: &Query,
     documents: &mut DocumentScan,
+    mut names: Option<hybrid::Names>,
     cancel: &AtomicBool,
     skipped: &mut usize,
     visit: &mut impl FnMut(Option<FileEntry>, &'static str) -> bool,
@@ -499,6 +506,17 @@ fn scan(
     while let Some(item) = walk.next() {
         if cancel.load(Ordering::Relaxed) {
             return false;
+        }
+        if let Some(h) = names.as_mut() {
+            match h.next(root, q, documents.matcher) {
+                Ok(Some(hit)) => {
+                    if !visit(Some(hit), "index") {
+                        return false;
+                    }
+                }
+                Err(()) => names = None,
+                Ok(None) => (),
+            }
         }
         if let Some(h) = hints.as_mut() {
             match h.next(root, q, documents) {
@@ -590,6 +608,9 @@ fn scan(
         if let Some(h) = hints.as_mut() {
             h.remember(path);
         }
+        if let Some(h) = names.as_mut() {
+            h.remember(path);
+        }
         if !prioritized.is_empty() && prioritized.remove(path) {
             continue;
         }
@@ -609,6 +630,8 @@ fn scan(
 pub enum SearchEvent<'a> {
     Batch {
         rows: &'a [FileEntry],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        provisional: Option<Vec<&'a FileEntry>>,
         scanned: usize,
         source: &'static str,
     },
@@ -707,7 +730,8 @@ pub fn run(
     mut emit: impl FnMut(SearchEvent<'_>),
 ) {
     let overlaps = overlapping_roots(&q.roots);
-    let mut ranked = q.ranked_limit().then(|| ranked::TopK::new(q.result_limit));
+    let is_ranked = q.ranked_limit();
+    let mut ranked = is_ranked.then(|| ranked::TopK::new(q.result_limit));
     // A ranking scan can cover millions of matches. Its heap deduplicates
     // retained rows, so never retain every processed document path as well.
     let track_documents = overlaps && ranked.is_none();
@@ -733,11 +757,8 @@ pub fn run(
     }
     let mut reused = 0;
     {
-        let mut threshold = if matcher.has_content() {
-            1
-        } else {
-            FIRST_BATCH
-        };
+        let mut threshold = 1;
+        let mut last_preview = start;
         let mut visit = |file: Option<FileEntry>, source: &'static str| {
             scanned += 1;
             let first_ranked = ranked.is_some() && count == 0 && file.is_some();
@@ -761,14 +782,19 @@ pub fn run(
                 || batch.len() >= threshold
                 || tick.elapsed() >= Duration::from_millis(100)
             {
+                let provisional = if is_ranked
+                    && (first_ranked || last_preview.elapsed() >= Duration::from_millis(400))
+                {
+                    last_preview = Instant::now();
+                    ranked.as_mut().and_then(ranked::TopK::preview)
+                } else {
+                    None
+                };
                 emit(SearchEvent::Batch {
                     rows: &batch,
                     scanned,
-                    source: if ranked.is_some() {
-                        "ranking matches"
-                    } else {
-                        source
-                    },
+                    source: if is_ranked { "ranking matches" } else { source },
+                    provisional,
                 });
                 if !batch.is_empty() {
                     threshold = MAX_BATCH;
@@ -852,7 +878,7 @@ pub fn run(
             reused = documents.finish(&mut warnings);
             warnings.extend(documents.warnings());
         }
-        if !matches!(q.mode.as_str(), "thorough" | "local") && !matcher.has_content() {
+        if q.mode == "fast" {
             for root in &q.roots {
                 if !more || cancel.load(Ordering::Relaxed) {
                     break;
@@ -869,12 +895,17 @@ pub fn run(
             }
         }
         if !matches!(q.mode.as_str(), "fast" | "local") && more {
+            let matcher = Arc::new(matcher);
             let mut documents = DocumentScan::new(&matcher, &cancel, track_documents, &q);
             for root in &q.roots {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
                 if !scan(
                     Path::new(root),
                     &q,
                     &mut documents,
+                    hybrid::Names::start(root, &q, &matcher),
                     &cancel,
                     &mut skipped,
                     &mut visit,
@@ -894,6 +925,7 @@ pub fn run(
             if batch.len() == MAX_BATCH {
                 emit(SearchEvent::Batch {
                     rows: &batch,
+                    provisional: None,
                     scanned,
                     source: "finished",
                 });
@@ -907,6 +939,7 @@ pub fn run(
     if !batch.is_empty() {
         emit(SearchEvent::Batch {
             rows: &batch,
+            provisional: None,
             scanned,
             source: "finished",
         });
@@ -927,6 +960,7 @@ mod tests {
     mod advanced;
     mod catalog;
     mod documents;
+    mod hybrid;
     mod preview_benchmark;
     use super::*;
     pub(super) fn query(root: String) -> Query {
@@ -1026,13 +1060,7 @@ mod tests {
                                 finished = true;
                             }
                         }
-                        std::hint::black_box(
-                            serde_json::to_vec(&crate::SearchUpdate {
-                                id: "68c8ba77-a60a-46e2-825d-ad1757303b30",
-                                event,
-                            })
-                            .unwrap(),
-                        );
+                        std::hint::black_box(serde_json::to_vec(&event).unwrap());
                     },
                 );
                 *elapsed = start.elapsed();
@@ -1200,7 +1228,7 @@ mod tests {
                 match event {
                     SearchEvent::Batch { rows, .. } => {
                         if paths.is_empty() {
-                            assert!(rows.len() <= FIRST_BATCH);
+                            assert!(rows.len() <= 1);
                         }
                         assert!(rows.len() <= MAX_BATCH);
                         for row in rows {

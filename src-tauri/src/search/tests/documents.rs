@@ -1019,3 +1019,81 @@ fn benchmark_discovery() {
         eprintln!("{op} {n} files, ~8 KiB each · median {:?}", times[2]);
     }
 }
+
+#[test]
+#[ignore = "release comparison of peak memory and unindexed plain text search"]
+fn benchmark_large_text() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("large.txt");
+    let mut file = fs::File::create(&path).unwrap();
+    // Generate incrementally so the fixture itself never inflates peak RSS.
+    let block = "Quarterly status and project notes. ".repeat(1800);
+    for _ in 0..192 {
+        file.write_all(block.as_bytes()).unwrap();
+    }
+    file.write_all(b"Annual budget and ANNUAL budget.").unwrap();
+    drop(file);
+    let q = request(d.path(), "annual budget");
+    let mut times = Vec::new();
+    for i in 0..6 {
+        let start = Instant::now();
+        let (rows, done) = collect(q.clone());
+        let elapsed = start.elapsed();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["match_count"], 2);
+        assert_eq!(rows[0]["previews"][0]["hit"], "Annual budget");
+        assert_eq!(done["warnings"], serde_json::json!([]));
+        if i == 0 {
+            println!(
+                "{} bytes, first search {elapsed:?}",
+                path.metadata().unwrap().len()
+            );
+        } else {
+            times.push(elapsed);
+        }
+    }
+    times.sort_unstable();
+    println!("Repeated plain-text search median {:?}", times[2]);
+}
+
+#[test]
+#[ignore = "release comparison of DOCX search"]
+fn benchmark_docx() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut doc = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    doc.start_file(
+        "word/document.xml",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    doc.write_all(br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>"#).unwrap();
+    for _ in 0..500 {
+        doc.write_all(
+            "<w:p><w:r><w:t>İstanbul – Geschäftsbericht et résumé</w:t></w:r></w:p>".as_bytes(),
+        )
+        .unwrap();
+    }
+    doc.write_all(b"<w:p><w:r><w:t>Annual budget</w:t></w:r></w:p></w:body></w:document>")
+        .unwrap();
+    let data = doc.finish().unwrap().into_inner();
+    for n in 0..100 {
+        fs::write(dir.path().join(format!("{n}.docx")), &data).unwrap();
+    }
+    let q = request(dir.path(), "annual budget");
+    let mut times = Vec::new();
+    for i in 0..6 {
+        let start = Instant::now();
+        let (rows, done) = collect(q.clone());
+        let elapsed = start.elapsed();
+        assert_eq!(rows.len(), 100);
+        assert!(rows
+            .iter()
+            .all(|r| r["previews"][0]["hit"] == "Annual budget" && r["match_count"] == 1));
+        assert_eq!(done["warnings"], serde_json::json!([]));
+        if i > 0 {
+            times.push(elapsed);
+        }
+    }
+    times.sort_unstable();
+    println!("100 DOCX files, 501 paragraphs each, median {:?}", times[2]);
+}

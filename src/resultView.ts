@@ -2,7 +2,7 @@ import type { FileRow } from './components/ResultActions';
 
 type SortedBy = { sort: string; ascending: boolean };
 type ResultView = SortedBy & {
-  rows: FileRow[];     // Discovery order for exports and stable ties when changing columns.
+  groups: FileRow[][]; // Original batches for exports and stable ties when changing columns.
   sorted: FileRow[];
   visible: FileRow[];  // Aliases sorted unless a result filter is applied.
   filter: string;
@@ -16,7 +16,7 @@ type Action =
   | { type: 'remove'; path: string };
 
 export const emptyView: ResultView = {
-  rows: [], sorted: [], visible: [], filter: '', sort: 'name', ascending: true,
+  groups: [], sorted: [], visible: [], filter: '', sort: 'name', ascending: true,
 };
 
 const names = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
@@ -61,11 +61,14 @@ function merge(previous: FileRow[], added: FileRow[], compare: ReturnType<typeof
 function filterRows(rows: FileRow[], filter: string) {
   if (!filter) return rows;
   const term = filter.toLocaleLowerCase();
-  return rows.filter(row => row.path.toLocaleLowerCase().includes(term) || row.name.toLocaleLowerCase().includes(term));
+  return rows.filter(row => row.path.toLocaleLowerCase().includes(term) ||
+    // An ordinary ASCII basename is already covered by the path check.
+    // Match separately for Unicode context-sensitive casing and custom names.
+    (!row.path.endsWith(row.name) || /[^\x00-\x7f]/.test(row.name)) && row.name.toLocaleLowerCase().includes(term));
 }
 
 export function exportRows(view: ResultView) {
-  const rows = filterRows(view.rows, view.filter);
+  const rows = filterRows(view.groups.flat(), view.filter);
   // CSV contains file metadata only. Keep document text out of the export IPC.
   if (!rows.some(row => row.previews !== undefined || row.match_count !== undefined)) return rows;
   return rows.map(({ previews, match_count, ...metadata }) => metadata);
@@ -82,12 +85,13 @@ export function updateView(view: ResultView, action: Action): ResultView {
       const added = action.rows.slice().sort(compare);
       const sorted = merge(view.sorted, added, compare);
       const visible = view.filter ? merge(view.visible, filterRows(added, view.filter), compare) : sorted;
-      return { ...view, rows: view.rows.concat(action.rows), sorted, visible };
+      // Avoid a second full copy of all previous rows on every publication.
+      return { ...view, groups: [...view.groups, action.rows], sorted, visible };
     }
     case 'sort': {
       const sort = action.field;
       const ascending = sort === view.sort ? !view.ascending : true;
-      const sorted = view.rows.slice().sort(comparator({ sort, ascending }));
+      const sorted = view.groups.flat().sort(comparator({ sort, ascending }));
       return { ...view, sort, ascending, sorted, visible: filterRows(sorted, view.filter) };
     }
     case 'filter': {
@@ -102,7 +106,8 @@ export function updateView(view: ResultView, action: Action): ResultView {
     case 'remove': {
       const keep = (row: FileRow) => row.path !== action.path;
       const sorted = view.sorted.filter(keep);
-      return { ...view, rows: view.rows.filter(keep), sorted, visible: view.filter ? view.visible.filter(keep) : sorted };
+      const groups = view.groups.map(group => group.some(r => !keep(r)) ? group.filter(keep) : group);
+      return { ...view, groups, sorted, visible: view.filter ? view.visible.filter(keep) : sorted };
     }
   }
 }

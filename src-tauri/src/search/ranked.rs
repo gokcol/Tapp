@@ -47,6 +47,7 @@ pub(super) struct TopK {
     heap: BinaryHeap<Candidate>,
     paths: HashSet<Box<str>>,
     truncated: bool,
+    changed: bool,
 }
 
 impl TopK {
@@ -56,6 +57,7 @@ impl TopK {
             heap: BinaryHeap::new(),
             paths: HashSet::new(),
             truncated: false,
+            changed: false,
         }
     }
 
@@ -65,6 +67,24 @@ impl TopK {
 
     pub(super) fn truncated(&self) -> bool {
         self.truncated
+    }
+
+    // Borrow a small snapshot for the UI. Never clone a large heap or
+    // duplicate the paths and excerpts of the current winners.
+    pub(super) fn preview(&mut self) -> Option<Vec<&FileEntry>> {
+        if !std::mem::take(&mut self.changed) {
+            return None;
+        }
+        const VISIBLE: usize = 8;
+        let mut best = BinaryHeap::with_capacity(VISIBLE);
+        for row in &self.heap {
+            if best.len() < VISIBLE {
+                best.push(row);
+            } else if row < *best.peek().unwrap() {
+                *best.peek_mut().unwrap() = row;
+            }
+        }
+        Some(best.into_sorted_vec().into_iter().map(|r| &r.0).collect())
     }
 
     pub(super) fn push(&mut self, file: FileEntry, remember: bool) {
@@ -91,6 +111,7 @@ impl TopK {
             }
             self.heap.push(candidate);
         }
+        self.changed = true;
     }
 
     pub(super) fn sorted(self) -> impl Iterator<Item = FileEntry> {
@@ -203,7 +224,16 @@ mod tests {
         let mut delivered = 0;
         let mut stopped = false;
         run(q, matcher, stop.clone(), |event| match event {
-            SearchEvent::Batch { rows: [], .. } => stop.store(true, Ordering::Relaxed),
+            SearchEvent::Batch {
+                rows: [],
+                provisional,
+                ..
+            } => {
+                let preview = provisional.unwrap();
+                assert_eq!(preview.len(), 1);
+                assert_eq!(preview[0].name, "first.txt");
+                stop.store(true, Ordering::Relaxed);
+            }
             SearchEvent::Batch { rows, source, .. } => {
                 assert!(stop.load(Ordering::Relaxed));
                 assert_eq!(source, "finished");
@@ -218,6 +248,24 @@ mod tests {
         });
         assert!(stopped);
         assert_eq!(delivered, 1);
+    }
+
+    #[test]
+    fn provisional_rows_are_bounded_sorted_and_replaced_by_final_winners() {
+        let dir = tempfile::tempdir().unwrap();
+        let meta = dir.path().metadata().unwrap();
+        let mut top = TopK::new(99);
+        for i in (1..=100).rev() {
+            top.push(entry(&dir.path().join(format!("{i:04}")), &meta), false);
+        }
+        let snapshot = top.preview().unwrap();
+        assert_eq!(snapshot.len(), 8);
+        assert_eq!(snapshot[0].name, "0001");
+        assert_eq!(snapshot[7].name, "0008");
+        assert!(top.preview().is_none());
+        top.push(entry(&dir.path().join("0000"), &meta), false);
+        assert_eq!(top.preview().unwrap()[0].name, "0000");
+        assert_eq!(top.sorted().next().unwrap().name, "0000");
     }
 
     #[test]
