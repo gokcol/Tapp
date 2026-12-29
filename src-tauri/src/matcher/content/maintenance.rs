@@ -39,9 +39,20 @@ pub(crate) struct Progress {
     files: usize,
     documents: u64,
     bytes: u64,
+    reusable_bytes: u64,
     error: String,
 }
 type Shared = Arc<Mutex<Progress>>;
+
+// Compaction can run while a watcher waits for events. Queue any incoming
+// sweep until the exclusive SQLite operation has released its lock.
+static MAINTENANCE: Mutex<()> = Mutex::new(());
+
+enum Change {
+    Manage,
+    RestrictCache,
+    Clear,
+}
 
 struct Worker {
     cancel: Arc<AtomicBool>,
@@ -113,9 +124,20 @@ impl Service {
         watch: Vec<PathBuf>,
         refresh: Vec<PathBuf>,
         forget: Vec<PathBuf>,
-        clear: bool,
+        change: Change,
         policy: Policy,
     ) -> Result<(), String> {
+        // Only explicitly selected roots can create a filename snapshot
+        // or start a watcher when a shared cache list is in force.
+        if let Some(local::policy::DocumentCache::Folders { folders }) = &policy.document_cache {
+            if watch
+                .iter()
+                .chain(&refresh)
+                .any(|root| !folders.iter().any(|f| Path::new(f) == root))
+            {
+                return Err("Choose an indexed folder from the cache selection.".into());
+            }
+        }
         let schedule = Schedule::new(policy, self.activity.clone())?;
         let mut active = self.worker.lock().unwrap();
         if let Some(old) = active.take() {
@@ -126,8 +148,10 @@ impl Service {
         }
         let status = self.status.clone();
         *status.lock().unwrap() = Progress::default();
-        if clear {
-            return local::clear(&db);
+        match change {
+            Change::Clear => return local::clear(&db),
+            Change::RestrictCache => Index::apply_cache_scope(&db, &schedule.policy)?,
+            Change::Manage => (),
         }
         if !forget.is_empty() && db.exists() {
             let index = Index::connect(&db, None, &schedule.policy).ok_or("Cannot open index.")?;
@@ -179,15 +203,21 @@ pub(crate) async fn index_status(
 ) -> Result<Progress, String> {
     let db = database(&app)?;
     let mut p = app.state::<Service>().status.lock().unwrap().clone();
-    (p.documents, p.bytes, p.entries, p.ready, p.interrupted) =
-        tauri::async_runtime::spawn_blocking(move || {
-            local::read_progress(&db, brief.unwrap_or(false))
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-    if p.running {
-        p.interrupted.clear();
-    }
+    let stats = tauri::async_runtime::spawn_blocking(move || {
+        local::read_progress(&db, brief.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    p.documents = stats.documents;
+    p.bytes = stats.bytes;
+    p.reusable_bytes = stats.reusable_bytes;
+    p.entries = stats.entries;
+    p.ready = stats.ready;
+    p.interrupted = if p.running {
+        Vec::new()
+    } else {
+        stats.interrupted
+    };
     Ok(p)
 }
 
@@ -208,6 +238,7 @@ pub(crate) async fn manage_index(
     refresh: Vec<PathBuf>,
     forget: Vec<PathBuf>,
     policy: Option<Policy>,
+    prune_cache: Option<bool>,
 ) -> Result<(), String> {
     let db = database(&app)?;
     if watch.iter().chain(&refresh).chain(&forget).any(|r| {
@@ -218,14 +249,48 @@ pub(crate) async fn manage_index(
         return Err("Choose absolute folders.".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
+        let prune = prune_cache.unwrap_or(false);
+        let jobs = app.state::<crate::Jobs>();
+        let _foreground = if prune {
+            Some(
+                jobs.gate
+                    .try_lock()
+                    .map_err(|_| "Wait for the current search to finish.")?,
+            )
+        } else {
+            None
+        };
         app.state::<Service>().change(
             db,
             watch,
             refresh,
             forget,
-            false,
+            if prune {
+                Change::RestrictCache
+            } else {
+                Change::Manage
+            },
             policy.unwrap_or_default(),
         )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn compact_document_index(app: tauri::AppHandle) -> Result<u64, String> {
+    let db = database(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _task = MAINTENANCE
+            .try_lock()
+            .map_err(|_| "Wait for indexing to finish.")?;
+        let saved = local::compact::compact(&db)?;
+        let service = app.state::<Service>();
+        let mut progress = service.status.lock().unwrap();
+        if saved > 0 && progress.error == TEXT_FULL {
+            progress.error.clear();
+        }
+        Ok(saved)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -236,7 +301,7 @@ pub(crate) async fn clear_document_index(app: tauri::AppHandle) -> Result<(), St
     let db = database(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         app.state::<Service>()
-            .change(db, vec![], vec![], vec![], true, Policy::default())
+            .change(db, vec![], vec![], vec![], Change::Clear, Policy::default())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -253,7 +318,7 @@ fn allowed(root: &Path, path: &Path, meta: &std::fs::Metadata) -> bool {
                 && !(meta.is_dir() && (package(path) || trash_dir(path)))))
 }
 
-fn visible_entry(root: &Path, path: &Path) -> Option<std::fs::Metadata> {
+pub(super) fn visible_entry(root: &Path, path: &Path) -> Option<std::fs::Metadata> {
     let rel = path.strip_prefix(root).ok()?;
     let mut dir = root.to_path_buf();
     let mut meta = dir.symlink_metadata().ok()?;
@@ -351,6 +416,7 @@ fn sweep(
     status: &Shared,
     schedule: &Schedule,
 ) -> Result<(), String> {
+    let _task = MAINTENANCE.lock().unwrap_or_else(|e| e.into_inner());
     let index = Index::connect(db, None, &schedule.policy).ok_or("Cannot open the local index.")?;
     let full = changes.is_none();
     if full {
@@ -596,12 +662,19 @@ impl Refresh<'_> {
             }
             .into());
         }
+        if !index.documents_enabled() {
+            index.finish();
+            return Ok(());
+        }
         index.start_documents().map_err(catalog_error)?;
         let previous = status.lock().unwrap().updated;
         let visit = |root: &Path, path: &Path| {
             schedule.yield_until_idle(index, stop, status);
             if stop.load(Ordering::Relaxed) || !index.writable() {
                 return false;
+            }
+            if !index.allows_document(path) {
+                return true;
             }
             refresh_file(index, root, path, stop, status);
             // Never count pending writes lost to a later SQLITE_FULL rollback.
@@ -818,6 +891,34 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn progress_distinguishes_reusable_pages_from_index_file_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(local::FILE);
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "PRAGMA page_size=8192;
+             PRAGMA auto_vacuum=NONE;
+             CREATE TABLE documents(body BLOB);
+             INSERT INTO documents VALUES (zeroblob(262144)), (zeroblob(1));",
+        )
+        .unwrap();
+        let initial = local::read_progress(&path, false);
+        assert_eq!(initial.reusable_bytes, 0);
+        db.execute("DELETE FROM documents WHERE rowid=1", [])
+            .unwrap();
+        let pages: u32 = db
+            .pragma_query_value(None, "freelist_count", |r| r.get(0))
+            .unwrap();
+        assert!(pages > 0);
+        for brief in [true, false] {
+            let progress = local::read_progress(&path, brief);
+            assert_eq!(progress.bytes, initial.bytes);
+            assert_eq!(progress.reusable_bytes, u64::from(pages) * 8192);
+            assert_eq!(progress.documents, u64::from(!brief));
+        }
+    }
+
+    #[test]
     fn text_limit_preserves_names_existing_documents_and_incremental_updates() {
         let _guard = local::TEST_INDEX.lock().unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -826,13 +927,23 @@ mod tests {
         for root in &roots {
             fs::create_dir(root).unwrap();
         }
-        // More than one page in the extension index. The subsequent Markdown
-        // file is larger than the entire test database and forces SQLITE_FULL.
+        // More than one page in the extension index.
         for n in 0..260 {
             fs::write(roots[0].join(format!("file-{n}.TXT")), "small").unwrap();
         }
         let large = roots[0].join("large.md");
-        fs::write(&large, "large ".repeat(180_000)).unwrap();
+        // A repeated word compresses to a few KiB. Use deterministic printable
+        // text that still exceeds the 1 MiB database limit after compression.
+        let mut seed = 17u32;
+        let oversized: String = (0..2 * 1024 * 1024)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                char::from(b'@' + (seed & 31) as u8)
+            })
+            .collect();
+        fs::write(&large, &oversized).unwrap();
         fs::write(roots[1].join("additional.txt"), "second").unwrap();
         let stop = AtomicBool::new(false);
         let p = Shared::default();
@@ -862,7 +973,8 @@ mod tests {
         let index = Index::connect(&db, None, &schedule.policy).unwrap();
         index.start_documents().unwrap();
         let mut doc = Document::empty();
-        doc.text = "again ".repeat(180_000);
+        // Exercise the direct cache write with the same oversized document.
+        doc.text = oversized;
         index.store(&large, "oversized", &doc);
         assert!(index.full.load(Ordering::Relaxed));
         let first = roots[0].join("file-0.TXT");
@@ -939,7 +1051,7 @@ mod tests {
                 vec![],
                 vec![],
                 vec![roots[0].clone()],
-                false,
+                Change::Manage,
                 Policy::default(),
             )
             .unwrap();
@@ -1102,7 +1214,14 @@ mod tests {
             ..Policy::default()
         };
         service
-            .change(db.clone(), vec![], vec![root], vec![], false, policy)
+            .change(
+                db.clone(),
+                vec![],
+                vec![root],
+                vec![],
+                Change::Manage,
+                policy,
+            )
             .unwrap();
         for _ in 0..50 {
             if service.status.lock().unwrap().waiting {
@@ -1116,7 +1235,14 @@ mod tests {
         thread::sleep(Duration::from_millis(200));
         assert!(service.status.lock().unwrap().waiting);
         service
-            .change(db.clone(), vec![], vec![], vec![], false, Policy::default())
+            .change(
+                db.clone(),
+                vec![],
+                vec![],
+                vec![],
+                Change::Manage,
+                Policy::default(),
+            )
             .unwrap();
         assert!(local::stats(&db).3.is_empty());
     }
@@ -1138,7 +1264,7 @@ mod tests {
                 vec![root.clone()],
                 vec![],
                 vec![],
-                false,
+                Change::Manage,
                 Policy::default(),
             )
             .unwrap();
@@ -1200,7 +1326,14 @@ mod tests {
         fs::remove_dir_all(&moved).unwrap();
         wait(&|| local::stats(&db).2 == 1 && local::stats(&db).0 == 0);
         service
-            .change(db, vec![], vec![], vec![], false, Policy::default())
+            .change(
+                db,
+                vec![],
+                vec![],
+                vec![],
+                Change::Manage,
+                Policy::default(),
+            )
             .unwrap();
     }
 }

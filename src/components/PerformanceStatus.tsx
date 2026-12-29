@@ -4,7 +4,7 @@ import { indexStorage } from '../indexStorage';
 import { fileSize } from './ResultActions';
 
 export type IndexState = {
-  bytes: number; interrupted: string[]; ready: string[]; running: boolean; paused: boolean;
+  bytes: number; reusable_bytes: number; interrupted: string[]; ready: string[]; running: boolean; paused: boolean;
   waiting: boolean; watching: number; error: string;
 };
 export function indexHealth() {
@@ -42,13 +42,13 @@ export function IndexHealth({ folders, budget, suspended, onOpen }: {
     };
   }, [folders, suspended]);
   if (!state || (!folders.length && !state.bytes)) return null;
-  const { used, budget: limit, ratio } = indexStorage(state.bytes ?? 0, budget);
+  const { used, budget: limit, ratio, description } = indexStorage(state.bytes ?? 0, budget, state.reusable_bytes);
   const ready = folders.every(p => state.ready?.includes(p) && !state.interrupted?.includes(p));
   const label = state.error ? 'Check index' : state.paused ? 'Index paused' : state.waiting ? 'Index waiting' :
     state.running ? 'Index updating' : !folders.length ? 'Stored index' : ready ? 'Index ready' : 'Check index';
   return <button className="index-health" data-warning={label === 'Check index' || ratio >= .9} aria-haspopup="dialog"
     onClick={e => { e.currentTarget.focus({ preventScroll: true }); onOpen(); }}
-    title={state.error || 'Manage index storage, refresh or clear cached data'}>
+    title={description + '\n' + (state.error || 'Manage index storage, refresh or clear cached data')}>
     {label} · {used} / {limit}
   </button>;
 }

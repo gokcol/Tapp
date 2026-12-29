@@ -384,10 +384,118 @@ impl Plan {
         plan
     }
 
-    fn sql(&self, from: &str) -> String {
-        format!("SELECT {key}, f.path FROM {from} WHERE f.scope=? AND f.depth<=? AND {key}>? {filters} ORDER BY {key} LIMIT 256",
-            key=self.cursor,filters=self.filters)
+    // For a nested query, page the (scope,path) index instead of repeatedly
+    // scanning its entire parent. Selective trigram searches retain FTS order.
+    fn subtree(&mut self, root: &Path) -> Value {
+        let dir = root.to_string_lossy().into_owned();
+        let sep = std::path::MAIN_SEPARATOR;
+        let lower = format!("{dir}{sep}");
+        let upper = format!("{dir}{}", (sep as u8 + 1) as char);
+        let start = if matches!(self.cursor, "f.id" | "d.id") {
+            if self.cursor == "d.id" {
+                self.from = "files f CROSS JOIN documents d ON d.path=CAST(f.path AS BLOB)";
+            }
+            self.cursor = "f.path";
+            Value::Text(dir.clone())
+        } else {
+            self.filters.push_str(" AND f.path>=?");
+            self.args.push(dir.clone().into());
+            Value::Integer(0)
+        };
+        // Include the requested directory itself, as in an exact-root search.
+        // The separator range excludes siblings like Work!, Work2 and Work.old.
+        self.filters
+            .push_str(" AND f.path<? AND (f.path=? OR f.path>?)");
+        self.args.extend([upper.into(), dir.into(), lower.into()]);
+        start
     }
+
+    fn sql(&self, from: &str, first: bool) -> String {
+        let key = self.cursor;
+        let column = if key == "f.path" { "f.id" } else { key };
+        let op = if first && key == "f.path" { ">=" } else { ">" };
+        format!("SELECT {column}, f.path FROM {from} WHERE f.scope=? AND f.depth<=? AND {key}{op}? {filters} ORDER BY {key} LIMIT 256",
+            filters=self.filters)
+    }
+}
+
+struct Snapshot {
+    id: i64,
+    root: PathBuf,
+    depth: i64,
+}
+
+// Resolve every root before emitting results. A ready ancestor alone is not
+// sufficient: an excluded folder, a newly created directory or a path through
+// a replaced symlink must not be presented as covered by that snapshot.
+fn snapshots(db: &Connection, q: &Query) -> Result<Option<Vec<Snapshot>>> {
+    let mut exact = db.prepare("SELECT id FROM scopes WHERE root=? AND ready=1")?;
+    let mut resolved = Vec::with_capacity(q.roots.len());
+    let mut ancestors = Vec::new();
+    let mut exclusions = None;
+    for name in &q.roots {
+        let requested = Path::new(name);
+        if !requested.is_absolute()
+            || requested
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+        {
+            return Ok(None);
+        }
+        if let Some(id) = exact.query_row([name], |r| r.get(0)).optional()? {
+            resolved.push(Snapshot {
+                id,
+                root: requested.to_owned(),
+                depth: 0,
+            });
+            continue;
+        }
+        if ancestors.is_empty() {
+            let mut roots = db.prepare("SELECT id,root FROM scopes WHERE ready=1")?;
+            let rows = roots.query_map([], |r| {
+                Ok((r.get::<_, i64>(0)?, PathBuf::from(r.get::<_, String>(1)?)))
+            })?;
+            ancestors = rows.collect::<Result<Vec<_>>>()?;
+        }
+        let Some((id, ancestor, relative)) = ancestors
+            .iter()
+            .filter_map(|(id, parent)| Some((*id, parent, requested.strip_prefix(parent).ok()?)))
+            .max_by_key(|(_, parent, _)| parent.components().count())
+        else {
+            return Ok(None);
+        };
+        let mut root = ancestor.clone();
+        let mut depth = 0;
+        for part in relative.components() {
+            let std::path::Component::Normal(name) = part else {
+                return Ok(None);
+            };
+            root.push(name);
+            depth += 1;
+        }
+        if depth > 0 {
+            if q.policy.exclude_system
+                || !q.policy.excluded_paths.is_empty()
+                || !q.policy.folders.is_empty()
+            {
+                let filters = exclusions.get_or_insert_with(|| q.policy.exclusions());
+                if !filters.as_ref().is_ok_and(|e| !e.excludes(&root, true)) {
+                    return Ok(None);
+                }
+            }
+            let mut folder = db.prepare_cached(
+                "SELECT 1 FROM files WHERE scope=? AND path=? AND depth=? AND kind='folder'",
+            )?;
+            if !folder.exists(params![id, root.to_string_lossy(), depth])?
+                || !crate::matcher::content::maintenance::visible_entry(ancestor, &root)
+                    .is_some_and(|m| m.is_dir())
+            {
+                return Ok(None);
+            }
+        }
+        resolved.push(Snapshot { id, root, depth });
+    }
+    Ok(Some(resolved))
 }
 
 // Fail the whole query before emitting any partial results for mixed scopes.
@@ -406,13 +514,7 @@ pub(crate) fn check_ready(q: &Query, cancel: &AtomicBool) -> std::result::Result
     let check = || -> Result<bool> {
         let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.busy_timeout(std::time::Duration::from_millis(25))?;
-        let mut stmt = db.prepare("SELECT 1 FROM scopes WHERE root=? AND ready=1")?;
-        for root in &q.roots {
-            if !stmt.exists([root])? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        Ok(snapshots(&db, q)?.is_some())
     };
     wait_for_snapshot(check, path, cancel, missing)
 }
@@ -571,6 +673,15 @@ pub(crate) fn read(
     cancel: &Arc<AtomicBool>,
     mut visit: impl FnMut(&Path, &Path) -> bool,
 ) -> Result<(), String> {
+    // A Local content-only query has no candidates outside cache coverage.
+    // Mixed name/content searches still use the complete filename catalog.
+    let requires_content = q.related.is_some()
+        || if q.any {
+            !q.rules.is_empty() && q.rules.iter().all(|r| r.field == "content")
+        } else {
+            q.rules.iter().any(|r| r.field == "content")
+        };
+    let coverage = requires_content.then(|| q.policy.document_scope());
     let db = q.index_file.as_ref().ok_or("Local index unavailable.")?;
     let _guard = super::ACTIVE
         .try_read()
@@ -587,41 +698,47 @@ pub(crate) fn read(
         })?;
         let stop = cancel.clone();
         conn.progress_handler(2000, Some(move || stop.load(Ordering::Relaxed)))?;
-        let plan = Plan::new(q);
-        let sql = plan.sql(plan.from);
-        let mut first = retry_busy(cancel, || conn.prepare(&sql))?;
-        // A range index can quickly find a few matches, but sorting all
-        // remaining hits again on each page scales quadratically. After a
-        // full page, seek by rowid unless FTS or an equality index already
-        // gives us ordered results. Keep the same cursor and predicates.
-        let mut next = if plan.cursor == "f.id" && !plan.ordered_equality {
-            let sql = plan.sql("files f NOT INDEXED");
-            Some(retry_busy(cancel, || conn.prepare(&sql))?)
-        } else {
-            None
+        let Some(roots) = retry_busy(cancel, || snapshots(&conn, q))? else {
+            return Ok(false);
         };
-        for root in &q.roots {
-            let Some(scope) = retry_busy(cancel, || {
-                conn.query_row(
-                    "SELECT id FROM scopes WHERE root=? AND ready=1",
-                    [root],
-                    |r| r.get::<_, i64>(0),
-                )
-                .optional()
-            })?
-            else {
-                return Ok(false);
+        for snapshot in roots {
+            let root = snapshot.root.as_path();
+            if coverage
+                .as_ref()
+                .is_some_and(|scope| !scope.intersects_root(root))
+            {
+                continue;
+            }
+            let mut plan = Plan::new(q);
+            let start = if snapshot.depth == 0 {
+                Value::Integer(0)
+            } else {
+                plan.subtree(root)
             };
-            let root = Path::new(root);
-            let mut cursor = 0i64;
+            let mut fixed = [
+                Value::Integer(snapshot.id),
+                Value::Integer(q.max_depth as i64 + snapshot.depth),
+                start,
+            ];
+            let sql = plan.sql(plan.from, true);
+            let mut first = retry_busy(cancel, || conn.prepare_cached(&sql))?;
+            // After the first page, seek strictly after the last path or
+            // rowid. Avoid re-sorting broad metadata ranges on every page.
+            let next_sql = if plan.cursor == "f.path" {
+                Some(plan.sql(plan.from, false))
+            } else if plan.cursor == "f.id" && !plan.ordered_equality {
+                Some(plan.sql("files f NOT INDEXED", false))
+            } else {
+                None
+            };
+            let mut next = next_sql
+                .as_ref()
+                .map(|sql| retry_busy(cancel, || conn.prepare_cached(sql)))
+                .transpose()?;
+            let mut initial = true;
             while !cancel.load(Ordering::Relaxed) {
-                let fixed = [
-                    Value::Integer(scope),
-                    Value::Integer(q.max_depth as i64),
-                    Value::Integer(cursor),
-                ];
                 // Release the read lock before visiting files or storing vectors.
-                let stmt = if cursor == 0 {
+                let stmt = if initial {
                     &mut first
                 } else {
                     next.as_mut().unwrap_or(&mut first)
@@ -633,11 +750,23 @@ pub(crate) fn read(
                     .collect::<Result<Vec<_>>>()
                 })?;
                 let end = page.len() < 256;
-                for (id, path) in page {
-                    cursor = id;
+                if !end {
+                    let (id, path) = &page[255];
+                    fixed[2] = if plan.cursor == "f.path" {
+                        Value::Text(path.clone())
+                    } else {
+                        Value::Integer(*id)
+                    };
+                    initial = false;
+                }
+                for (_, path) in page {
                     let path = Path::new(&path);
                     if cancel.load(Ordering::Relaxed)
-                        || (path.starts_with(root) && !visit(root, path))
+                        || (path.starts_with(root)
+                            && coverage
+                                .as_ref()
+                                .is_none_or(|scope| scope.allows_document(path))
+                            && !visit(root, path))
                     {
                         return Ok(true);
                     }

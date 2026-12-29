@@ -35,6 +35,7 @@ function mockDesktop(installed) {
           return args.handler;
         case 'document_tools': return { languages: ['eng'], pdf: true };
         case 'model_packs': return { compact: true, precision: true };
+        case 'search_locations': return { volumes: [{ name: 'Main', path: '/', startup: true }] };
         case 'index_status': return { documents: 12, entries: 42, bytes: 384 * 1024 * 1024, ready: [], interrupted: [] };
         case 'manage_index':
           if (!failedOnce) {
@@ -187,6 +188,33 @@ try {
   // These actions take effect immediately. Inspect the safe route without
   // deleting anything, including when the form has been scrolled.
   const index = button('Index and OCR settings');
+  await index.press('Enter');
+  const chooseCache = name => dialog.getByRole('radio', { name, exact: true }).check();
+  await chooseCache('Selected folders');
+  assert.ok(await button('Apply', dialog).isDisabled());
+  await button('Use current folders', dialog).click();
+  await visibleControl(button('Remove cached folder /sample', dialog), 'Cache folder removal');
+  await chooseCache('Whole disk');
+  const disk = dialog.getByLabel('Cache disk');
+  await disk.selectOption('/');
+  await visibleControl(disk, 'Cache disk');
+  await button('Apply', dialog).click();
+  assert.ok(await focused(button('Keep index', dialog)));
+  await visibleControl(button('Apply and remove text', dialog), 'Cache change confirmation');
+  await button('Keep index', dialog).click();
+  await chooseCache('Selected folders');
+  assert.ok(await button('Remove cached folder /sample', dialog).isVisible());
+  for (const label of ['Skip system files and folders', 'Supported documents only']) {
+    const checkbox = dialog.getByLabel(label, { exact: true });
+    await checkbox.check();
+    await visibleControl(checkbox, label);
+  }
+  await button('Apply', dialog).click();
+  await visibleControl(button('Apply and remove data', dialog), 'Shared exclusions confirmation');
+  await button('Keep index', dialog).click();
+  await button('Cancel', dialog).click();
+  assert.equal(await page.evaluate(() => localStorage.getItem('tapp-document-cache')), null);
+  console.log('PASS', engine, 'Document cache choices and cancellation');
   await index.press('Enter');
   const clear = button('Clear entire index', dialog);
   await clear.click();

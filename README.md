@@ -1,8 +1,8 @@
-# Tapp Find 2.2.1
+# Tapp Find 2.2.2
 
 **File & Content Search**
 
-[Version 2.2.1](docs/release-2.2.1.md) adds [app update checks and offline release notes](#app-updates). See the [2.2.0 performance comparison with v2.1](docs/benchmarks-2.2.0.md) for search speed and memory measurements.
+[Version 2.2.2](docs/release-2.2.2.md) lets you choose which folders to index, exclude subfolders and reclaim disk space. Open [Index & OCR](#index--ocr) to manage filename and document caching together.
 
 A local desktop file finder for macOS, Windows, and Linux. Built with Rust, Tauri 2, React, and TypeScript.
 
@@ -116,7 +116,7 @@ Select a supported document and choose **Find related documents** in Details. Th
 
 Download [Compact](https://github.com/gokcol/Tapp/releases/download/v1.9.0/Tapp-Find-Multilingual-v1.tappmodel) (140 MiB) or [Precision](https://github.com/gokcol/Tapp/releases/download/v1.9.0/Tapp-Find-Multilingual-Precision-v1.tappmodel) (505 MiB) once. Choose **Meaning → Index & OCR → Import model…** and select the file. The app checks its SHA-256 digest and stores a local copy. No network service is used during search.
 
-Enter a short description such as `travel expenses` or `seyahat masrafları`. You can also combine **Rules → Text content → is related to** with metadata filters. Review the excerpt and its location. The percentage measures similarity. Matches are approximate and can vary by language. Results are ranked within the configured result limit. Use **Content** for exact phrases, codes and names. Enabling the local index allows later queries to reuse passage vectors.
+Enter a short description such as `travel expenses` or `seyahat masrafları`. You can also combine **Rules → Text content → is related to** with metadata filters. Review the excerpt and its location. The percentage measures similarity. Matches are approximate and can vary by language. Results are ranked within the configured result limit. Use **Content** for exact phrases, codes and names. Enabling the document cache allows later queries to reuse passage vectors for documents in the locations you choose.
 
 The pack adapts [MinishLab's multilingual Model2Vec weights](https://huggingface.co/minishlab/potion-multilingual-128M/tree/73908c3438cf03b6a01bcb9611d62b23d0726f08) with [MIT attribution](docs/semantic-model-license.txt). To rebuild with Python 3.11+ and NumPy, place that revision's `tokenizer.json` and `model.safetensors` in a directory and run `python3 scripts/pack-semantic-model.py DIRECTORY Tapp-Find-Multilingual-v1.tappmodel`. The script validates both source digests.
 
@@ -126,12 +126,34 @@ To build the Precision pack from the same verified source files, run `python3 sc
 
 #### Index & OCR
 
-Open **Index & OCR** below the query field. Indexing, automatic index updates, live previews and OCR are off by default.
+Open **Index & OCR** below the query field. **Local index** saves a snapshot of filenames and properties. **Document cache** controls where Tapp Find saves the searchable text extracted from your files. New installations have both options turned off, along with automatic index updates, live previews and OCR. When you upgrade from a version without cache controls, your existing indexed folders become the initial **Selected folders** list.
 
-1. Choose one or more folders. Enable **Local index** and select **Apply** to build a searchable snapshot. Open **Index & OCR** to see counts, database size and progress. If you used manual indexing before 1.7, click the refresh button beside each existing folder once to add filenames and metadata.
-2. When each folder shows **Ready**, its filename and metadata snapshot is available. Document indexing may still be running. Choose **Local** from the search mode menu. All selected folders need a completed snapshot. Local checks matching paths and verifies file identity and permissions before reusing text. It skips missing or changed documents until they are refreshed. Use **Hybrid** for a fresh scan. Hybrid and Thorough can update cached text for opted-in folders as they search.
+Choose a **Document cache** setting and click **Apply**.
+
+| Setting | What happens |
+| --- | --- |
+| **Disabled** | **Hybrid** and **Thorough** read documents directly. **Local** can still search indexed filenames and properties. |
+| **Selected folders** | Choose **Add folders…** or **Use current folders**. One list controls both filename indexing and document caching. **Apply** indexes filenames, properties and supported document text in every folder on the list and all nested subfolders, even outside your current search. |
+| **Whole disk** | Choose one mounted disk. **Hybrid** and **Thorough** cache eligible text as they read documents on that disk. Background refreshes cache text in indexed folders on that disk. Choosing a disk does not start a full disk scan. |
+
+With **Selected folders**, the list replaces your previous filename index selection. When you confirm a change that removes folders, Tapp Find deletes their old snapshots and drops cached text, match locations and passage vectors outside the new selection. A folder inside a selected parent remains covered by that parent. Switching to **Disabled** removes all cached document content after confirmation and keeps filename snapshots available. Your original files stay intact. The database can reuse the freed space.
+
+**Hybrid** and **Thorough** can search documents outside the cache and update cached text as they read documents in the chosen locations.
+
+Use **Index & OCR → Cache exclusions** to limit both the filename index and the document cache. These options are off by default.
+
+- **Exclude folders…** lets you choose multiple folders. Each exclusion covers that exact folder and all its subfolders. Other folders with the same name remain eligible.
+- **Skip system files and folders** skips common operating system locations.
+- **Supported documents only** keeps recognized document formats and their folder structure. It skips images even when text recognition is enabled.
+
+Click **Apply** to refresh enabled folders and remove excluded entries from both caches. **Hybrid** and **Thorough** can still search the original files within the usual permission and format limits.
+
+To set up filename indexing and optional background updates, follow these steps.
+
+1. **Selected folders** sets up filename indexing automatically. With **Disabled** or **Whole disk**, choose the folders to index, enable **Local index** and click **Apply**. Open **Index & OCR** to see counts, database size and progress.
+2. When a folder shows **Ready**, choose **Local** from the search mode menu to search that snapshot or any subfolder within it. For example, a ready snapshot of `Projects` covers `Projects/2026/Reports` without another index. Every search folder needs coverage by a ready snapshot. Document caching may still be running. Local verifies file identity and permissions before reusing text. It skips missing or changed documents until they are refreshed. Use **Hybrid** for a fresh scan.
 3. Optionally enable **Search as you type** and choose a delay of 200, 400 or 800 ms. Three or more characters trigger a Local preview of up to 100 matches. Editing the query cancels the previous preview. **Enter** runs the full search in your selected mode. Hidden items, package contents, trash and folder totals require a manual search.
-4. Enable **Update automatically** to refresh at launch and track changes while Tapp Find is open. Changes inside a folder usually update just the affected files or subfolders. Missed or ambiguous notifications can trigger a full refresh. Background indexing skips hidden items, package contents, trash, symlinks and OCR. For OCR, run a normal content scan in the chosen language before using cached results.
+4. Use **Refresh** for manual updates or enable **Update automatically** to refresh at launch and track changes while Tapp Find is open. Changes inside a folder usually update just the affected files or subfolders. Missed or ambiguous notifications can trigger a full refresh. Background indexing skips hidden items, package contents, trash, symlinks and OCR. For OCR, run a normal content scan in the chosen language before using cached results.
 
 The **Index** indicator stays in the footer while any folders are configured or the database occupies disk space. It shows total database size against the storage limit across all folders. Click it to open **Index & OCR** for status and controls. If a preview needs a ready index, choose **Hybrid** and press **Enter** for a fresh scan. If the index is temporarily busy, retry in a moment.
 
@@ -155,14 +177,16 @@ Enable **Show search statistics**, click **Apply** and run a search to see elaps
 
 **Managing the index**
 
-- **Index storage** at the top of **Index & OCR** shows the percentage used, database size, limit and remaining budget. Choose a budget of 128–4,096 MiB (default 512 MiB) and click **Apply**. Raising the budget refreshes all enabled folders automatically. Lowering it limits future growth.
+- **Index storage** shows the database size, percentage used, remaining budget and any space available for reuse inside the database. Choose a disk budget from 128 MiB to 8 GiB (8,192 MiB) and click **Apply**. The default is 512 MiB. Raising the budget refreshes enabled folders. Lowering it limits future growth. Changing this limit leaves memory settings unchanged.
 - Use **Refresh all** or **Refresh** beside one folder to catch up after changes. **Rebuild** discards that folder's cached data and starts over after confirmation.
-- **Remove** frees space for reuse inside the database. An indexed parent folder can add those documents again. To reclaim disk space, choose **Clear entire index** and confirm. This deletes the database and resets indexing for every folder. Your original files stay intact.
+- **Remove** frees space for reuse inside the database. An indexed parent folder or a later search in an enabled cache location can add documents again.
+- **Compact index** returns unused space to the disk and applies lossless compression to older cached text and match locations. New entries use the same compression when it saves enough space. Allow twice the database size plus 64 MiB of free disk space for temporary files. If you downgrade to a version before 2.2.2, rebuild the index to read previously compressed documents.
+- **Clear entire index** deletes the database after confirmation, resets indexed folders and turns off the document cache. Your original files stay intact.
 - Tapp Find indexes filenames and metadata first and reserves up to 4 MiB for filename changes. When the text budget fills, **Local** keeps searching the catalog and available text. Use **Hybrid** for complete document coverage within the supported limits.
 - **Pause indexing** suspends background work until you resume. **Pause** beside a folder turns off automatic updates for that folder.
 - **Performance & exclusions** applies across indexed folders. Adjust the reader count, choose when indexing pauses or set the cache to 2–16 MiB per connection.
 - Exclude folder names such as `build, node_modules` and file patterns such as `*.tmp, draft-?.pdf`. Matching ignores case. `*` matches any sequence and `?` matches one character. Applying new exclusions refreshes enabled folders. Hybrid and Thorough can still find excluded files.
-- The database stores unencrypted paths, file metadata, document text, match locations and passage vectors locally. Turning off indexing retains existing data. Extracted text over 4 MiB can be searched directly but is omitted from the cache.
+- The database stores unencrypted paths, file metadata, document text, match locations and passage vectors locally. Turning off **Local index** alone leaves existing data in place. Extracted text over 4 MiB can be searched directly but is omitted from the cache.
 
 **OCR**
 
@@ -221,7 +245,7 @@ Results appear as the search runs. Select a file for details or double-click to 
 
 Use **×**, **Escape** or **Cancel** to discard pending edits. **Apply** saves settings and closes the dialog. **Save** stores a search or filter. Use **Close** to leave **Explore files**.
 
-In **Index & OCR**, folder actions and model imports take effect immediately. Clearing, rebuilding or removing index data asks for confirmation first. Choose **Keep index** to return to settings without changing the index. Cancelling settings cannot undo a confirmed action.
+In **Index & OCR**, folder actions, **Compact index** and model imports take effect immediately. Clearing, rebuilding or removing index data asks for confirmation first. Choose **Keep index** to return to settings without changing the index. Cancelling settings cannot undo a confirmed action.
 
 ## App updates
 

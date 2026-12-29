@@ -1,6 +1,6 @@
 [package]
 name = "myfind"
-version = "2.2.1"
+version = "2.2.2"
 edition = "2021"
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -27,6 +27,7 @@ rayon = "1.12"
 unicode-normalization = "0.1"
 unicode-segmentation = "1.12"
 encoding_rs = "0.8"
+flate2 = "1"
 quick-xml = "0.42"
 zip = { version = "9.0.4", default-features = false, features = ["deflate"] }
 lopdf = { version = "0.45", default-features = false }

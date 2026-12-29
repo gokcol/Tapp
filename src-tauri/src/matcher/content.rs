@@ -346,12 +346,14 @@ impl ReadTask<'_> {
         }
         // Never turn a failed document read into a successful exclusion.
         let (file, actual) = Document::open(&self.path, &self.meta)?;
-        let index = index.filter(|_| !matcher.excluded_from_index(&self.path, false));
+        let index = index.filter(|i| {
+            i.allows_document(&self.path) && !matcher.excluded_from_index(&self.path, false)
+        });
         let key = index.and_then(|i| local::stamp(&actual, &matcher.ocr).map(|s| (i, s)));
         let doc = match key.as_ref().map(|(i, s)| i.lookup(&self.path, s)) {
             Some(local::Lookup::Reject) => return Ok((None, false)),
             Some(local::Lookup::Found(doc)) => doc,
-            _ if matcher.cached_only => return Ok((None, false)),
+            _ if matcher.cached_only => return Err("missing cached text"),
             _ => {
                 // Only cacheable misses require the full text for storage.
                 let cache = key.as_ref().is_some_and(|(i, _)| i.writable());
@@ -431,6 +433,7 @@ pub struct DocumentScan<'a> {
     pressure: crate::resources::Pressure,
     index: Option<local::Index>,
     requested: bool,
+    limited_coverage: bool,
     batch: Vec<ReadTask<'a>>,
     first_read: bool,
     capacity: usize,
@@ -453,12 +456,22 @@ impl<'a> DocumentScan<'a> {
         } else {
             q.result_limit
         };
-        let requested = q.local_index && matcher.has_content();
+        let scope = if q.local_index && matcher.has_content() {
+            q.policy.document_scope()
+        } else {
+            local::scope::Scope::Off
+        };
+        let limited_coverage = matcher.cached_only
+            && matcher.has_content()
+            && q.roots
+                .iter()
+                .any(|root| !scope.allows_document(Path::new(root)));
+        let requested = scope.intersects(&q.roots);
         let index = q
             .index_file
             .as_deref()
             .filter(|_| requested)
-            .and_then(|p| local::Index::open(p, q));
+            .and_then(|p| local::Index::open_scoped(p, q, scope));
         let workers = if matcher.has_content() {
             std::thread::available_parallelism()
                 .map_or(2, usize::from)
@@ -480,6 +493,7 @@ impl<'a> DocumentScan<'a> {
             pressure: Default::default(),
             index,
             requested,
+            limited_coverage,
             batch: Vec::new(),
             first_read: true,
             reference: q.related.as_ref().map(|seed| PathBuf::from(&seed.path)),
@@ -489,6 +503,13 @@ impl<'a> DocumentScan<'a> {
     }
 
     pub fn finish(&self, warnings: &mut Vec<String>) -> usize {
+        if self.limited_coverage {
+            warnings.push(if self.requested {
+                "Local searches cached text only in selected locations. Use Hybrid for full coverage."
+            } else {
+                "No document cache covers these folders. Use Hybrid to search file contents."
+            }.into());
+        }
         if let Some(i) = &self.index {
             i.finish();
         }
@@ -593,6 +614,12 @@ impl<'a> DocumentScan<'a> {
             return Some(None);
         }
         if !meta.is_file() || !supported(path, !m.ocr.is_empty()) {
+            return None;
+        }
+        // A name alternative may have matched above. Never open a document
+        // outside the selected locations to satisfy a Local content rule.
+        if m.cached_only && self.index.as_ref().is_none_or(|i| !i.allows_document(path)) {
+            self.limited_coverage = true;
             return None;
         }
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
@@ -714,6 +741,9 @@ impl<'a> DocumentScan<'a> {
                         "missing OCR" => "missing OCR tools",
                         "OCR failed" => "failed OCR reads",
                         "offline" => "offline documents",
+                        "missing cached text" => {
+                            "documents missing cached text. Use Hybrid to read them."
+                        }
                         _ => "unreadable documents",
                     };
                     *self.skipped.entry(label).or_default() += 1;

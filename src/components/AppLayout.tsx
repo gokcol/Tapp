@@ -5,6 +5,7 @@ import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { ArrowLeft, BookOpenText, Check, ListFilter, Download, List, PanelRight, Plus, Search, ShieldCheck, X } from 'lucide-react';
 import { Brand, SavedItems, WorkspaceBar } from './WorkspaceBar';
 import { indexHealth, IndexHealth, LiveStatistics, SearchStatistics, type Metrics } from './PerformanceStatus';
+import { CACHE_KEY, cacheOverlaps, localIndexCovers, readDocumentCache, sameCache, type DocumentCache } from '../documentCache';
 import { DocumentSettings } from './DocumentSettings';
 import { SearchBar } from './SearchBar';
 import { RuleEditor } from './RuleEditor';
@@ -23,7 +24,7 @@ import { isContentField, searchRules, type CustomFilter } from '../filterRules';
 import { readFolders, uniqueFolders, pathKey, containingFolder, FOLDER_LIMIT } from '../locations.mjs';
 import { emptyView, exportRows, updateView } from '../resultView';
 import { APPEARANCE_KEY, Appearance, displayAppearance, readAppearance } from '../appearance';
-import { PERFORMANCE_KEY, currentPreset, readPerformance, resourceOptions } from '../performance';
+import { PERFORMANCE_KEY, currentPreset, exclusionsChanged, readPerformance, resourceOptions } from '../performance';
 import { UpdatesDialog } from './UpdatesDialog';
 import { type UpdatePage, useAppUpdates } from './useAppUpdates';
 import { AppearanceDialog } from './AppearanceDialog';
@@ -94,14 +95,20 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
     setDialog(null);
   }
   const { advanced, setAdvanced } = draft;
-  const [indexFolders, setIndexFolders] = useState<string[]>(() => readFolders('tapp-index-folders', Infinity));
+  const [cache, setCache] = useState(() => readDocumentCache(readFolders('tapp-index-folders', Infinity)));
+  const [indexFolders, setIndexFolders] = useState<string[]>(() =>
+    cache.mode === 'folders' ? cache.folders : readFolders('tapp-index-folders', Infinity));
   const [watching, setWatching] = useState<string[]>(() => readFolders('tapp-watch-folders', Infinity).filter((p: string) => indexFolders.includes(p)));
+  const cacheActive = cacheOverlaps(cache, roots);
   const [ocrLanguage, setOcrLanguage] = useState('');
-  const indexed = roots.length > 0 && roots.every(p => indexFolders.includes(p));
+  const indexed = localIndexCovers(indexFolders, roots, performance.excluded_paths);
+  const canUseLocal = indexed && (!draft.contentSearch || cacheActive);
+  const mode = draft.mode === 'local' && !canUseLocal ? 'hybrid' : draft.mode;
   const contentOptions = {
+    mode,
     ...(performance.model !== 'auto' && { model: performance.model }),
-    ...resourceOptions(performance),
-    ...(indexed && (draft.contentSearch || draft.mode === 'local') && { local_index: true }),
+    ...resourceOptions(performance, indexed || cacheActive ? cache : undefined),
+    ...(((draft.contentSearch && cacheActive) || mode === 'local') && { local_index: true }),
     ...(draft.contentSearch && ocrLanguage && { ocr_language: ocrLanguage }),
   };
   const query = { ...draft.query, ...contentOptions };
@@ -117,6 +124,10 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
     [base?.similar, view.visible]);
   const similarCount = React.useMemo(() => base?.related ? rows.reduce((n, r) => n + Number(!!r.similar_text), 0) : 0,
     [base?.related, rows]);
+  function changeCache(next: DocumentCache) {
+    setCache(next);
+    persist(CACHE_KEY, next);
+  }
   function changeIndex(folders: string[]) {
     setIndexFolders(folders);
     persist('tapp-index-folders', folders);
@@ -127,9 +138,9 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   }
   const indexRevision = useRef(0);
   const [restoring, setRestoring] = useState(!!indexFolders.length);
-  const manage = (watch: string[], refresh: string[] = [], forget: string[] = [], options = performance) => {
+  const manage = (watch: string[], refresh: string[] = [], forget: string[] = [], options = performance, selection = cache, prune = false) => {
     indexRevision.current++;
-    return invoke<void>('manage_index', { watch, refresh, forget, ...resourceOptions(options) });
+    return invoke<void>('manage_index', { watch, refresh, forget, ...resourceOptions(options, selection), ...(prune && { pruneCache: true }) });
   };
   useEffect(() => {
     if (!performance.idle) return;
@@ -335,7 +346,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   const runSearch = async (live: boolean, refine?: Rule, related?: Row) => {
     clearTimeout(liveTimer.current);
     if (((busy || pending.current) && !jobRefOptions.current.live) || !ready) return;
-    if (live && (!indexed || !query.rules.length || query.rules.some(r => !r.value.trim()) ||
+    if (live && (!canUseLocal || !query.rules.length || query.rules.some(r => !r.value.trim()) ||
         query.hidden || query.packages || query.include_trash || query.calculate_folder_sizes)) return;
     const secondary = !!(refine || related);
     if (!live && !secondary && !checkCriteria()) return;
@@ -351,9 +362,9 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
         : refine ? [refine] : [];
       if (refine && !rules.length) return;
       request = {
-        ...source, policy: resourceOptions(performance).policy, rules, any: false,
+        ...source, policy: resourceOptions(performance, cache).policy, rules, any: false,
         model: performance.model, calculate_folder_sizes: false, mode: local ? 'local' : 'thorough',
-        local_index: indexed, ocr_language: ocrLanguage, result_limit: related ? source.result_limit : 50000,
+        local_index: local || cacheActive, ocr_language: ocrLanguage, result_limit: related ? source.result_limit : 50000,
       };
       setBase({ view, options: jobRefOptions.current, phase, status, metrics,
         text: related?.name ?? refine!.value, count: filteredRows.length, selected, related: !!related, similar: false });
@@ -411,10 +422,11 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   const loadMatches = (file: Row, offset: number) => {
     const { live: _live, ...options } = jobRefOptions.current;
     const metadata = fileMetadata(file);
-    const canCache = options.roots.every(root => indexFolders.includes(root));
+    const canCache = options.mode === 'local' ? localIndexCovers(indexFolders, options.roots, performance.excluded_paths)
+      : cacheOverlaps(cache, options.roots);
     if (options.mode === 'local' && !canCache) return Promise.reject('The local index is disabled.');
     return invoke<{ previews: MatchPreview[]; match_count: number; page_hits?: Record<string, number> }>('match_page', {
-      query: { ...options, local_index: !!options.local_index && canCache, policy: resourceOptions(performance).policy,
+      query: { ...options, local_index: !!options.local_index && canCache, policy: resourceOptions(performance, cache).policy,
         ...(_live && { live_preview: true }),
         ...(base?.related && base.selected && { related: fileMetadata(base.selected) }) },
       file: metadata, offset,
@@ -440,10 +452,10 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   useEffect(() => {
     if (typed.current !== draft.text) return;
     typed.current = null;
-    if (!performance.live || !indexed || busy || dialog || !ready || draft.text.trim().length < 3) return;
+    if (!performance.live || !canUseLocal || busy || dialog || !ready || draft.text.trim().length < 3) return;
     liveTimer.current = setTimeout(() => { void runSearch(true); }, performance.live);
     return () => clearTimeout(liveTimer.current);
-  }, [editRevision, draft.text, fingerprint, indexed, performance.live, busy, dialog, ready]);
+  }, [editRevision, draft.text, fingerprint, canUseLocal, performance.live, busy, dialog, ready]);
 
   const rememberFolders = React.useCallback((paths: string[]) => {
     const next = uniqueFolders([...paths, ...recent], FOLDER_LIMIT);
@@ -556,13 +568,13 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
 
       <main>
         <SearchBar
-          onDocuments={() => setDialog('documents')} indexed={indexed} ocr={!!ocrLanguage}
+          onDocuments={() => setDialog('documents')} indexed={indexed} canUseLocal={canUseLocal} cacheActive={cacheActive} ocr={!!ocrLanguage}
           workspace={<WorkspaceBar updates={updates} sidebar={sidebar} controls={controls} library={library} navigation={navigation} busy={busy} onNew={newSearch}
             onSave={() => { if (checkCriteria()) setDialog('search'); }}
             onAppearance={() => setDialog({ type: 'appearance', value: appearance, sidebar: showSidebar })} />}
           text={draft.text} setText={editQuery} inputRef={inputRef} onFocusResults={focusResults}
           scope={draft.scope} setScope={draft.setScope} contentSearch={draft.contentSearch}
-          mode={draft.mode} setMode={draft.setMode} language={draft.language} setLanguage={draft.setLanguage}
+          mode={mode} setMode={draft.setMode} language={draft.language} setLanguage={draft.setLanguage}
           ready={ready} busy={busy && !jobRefOptions.current.live} onStart={startSearch} onStop={stopSearch}
           folderSizes={draft.editor.folderSizes}
           languages={draft.languages} onImportPack={draft.importPack}
@@ -649,42 +661,62 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
         <footer role="status">
           <span title={status}>{status}</span>
           {!restoring && <IndexHealth folders={indexFolders} budget={performance.storage_mib}
-            suspended={dialog === 'documents' || (busy && indexed)} onOpen={() => setDialog('documents')} />}
+            suspended={dialog === 'documents' || (busy && (indexed || cacheActive))} onOpen={() => setDialog('documents')} />}
           <span className="key-hint">{busy ? 'Stop' : 'Focus search'}<kbd>{busy ? 'Esc' : shortcut}</kbd></span>
         </footer>
       </main>
 
       {updatePage && <UpdatesDialog page={updatePage} updates={updates} onPage={setDialog} onClose={() => setDialog(null)} />}
       {dialog === 'explore' && <Explore rows={filteredRows} current={selected} actions={actions}
-        query={{ ...jobRefOptions.current, rules: [], local_index: indexed,
-          ocr_language: ocrLanguage, policy: resourceOptions(performance).policy }}
+        query={{ ...jobRefOptions.current, rules: [], local_index: cacheActive || (jobRefOptions.current.mode === 'local' && indexed),
+          ocr_language: ocrLanguage, policy: resourceOptions(performance, cache).policy }}
         onClose={() => setDialog(null)} />}
       {dialog === 'within' && <WithinResults count={filteredRows.length}
         local={jobRefOptions.current.mode === 'local'} onClose={() => setDialog(null)} onSearch={term => runSearch(false, term)} />}
-      {dialog === 'documents' && <DocumentSettings settings={performance} roots={roots} indexed={indexed} language={ocrLanguage}
-        folders={indexFolders} watching={watching}
-        onClear={() => { changeIndex([]); rememberWatches([]); }} onClose={() => setDialog(null)}
+      {dialog === 'documents' && <DocumentSettings settings={performance} roots={roots} language={ocrLanguage}
+        folders={indexFolders} watching={watching} cache={cache}
+        onClear={() => { changeCache({ mode: 'off' }); changeIndex([]); rememberWatches([]); }} onClose={() => setDialog(null)}
         onRefreshAll={() => manage(watching, indexFolders.filter(path => !watching.includes(path)))}
         onManage={async (action, path) => {
           const update = action === 'refresh' || action === 'rebuild';
           const next = update ? watching : watching.filter(p => p !== path);
-          await manage(next, update ? [path] : [], action === 'forget' || action === 'rebuild' ? [path] : []);
+          let selection = cache;
+          if (action === 'forget' && cache.mode === 'folders' && cache.folders.includes(path)) {
+            const remaining = cache.folders.filter(p => p !== path);
+            selection = remaining.length ? { mode: 'folders', folders: remaining } : { mode: 'off' };
+          }
+          await manage(next, update ? [path] : [], action === 'forget' || action === 'rebuild' ? [path] : [], performance, selection);
           rememberWatches(next);
+          if (selection !== cache) changeCache(selection);
           if (action === 'forget') changeIndex(indexFolders.filter(p => p !== path));
         }}
-        onApply={async (index, auto, lang, options) => {
-          const next = auto === undefined ? watching : auto
-            ? Array.from(new Set([...watching, ...roots])) : watching.filter(p => !roots.includes(p));
-          const folders = index === undefined ? indexFolders : index
-            ? Array.from(new Set([...indexFolders, ...roots])) : indexFolders.filter(p => !roots.includes(p));
-          const excluded = options.patterns !== performance.patterns || options.folders !== performance.folders;
+        onApply={async (index, auto, lang, options, selection, removeText) => {
+          const shared = selection.mode === 'folders';
+          const targets = shared ? selection.folders : roots;
+          const folders = shared ? targets : index === undefined ? indexFolders : index
+            ? uniqueFolders([...indexFolders, ...roots]) : indexFolders.filter(p => !roots.includes(p));
+          const next = (auto === undefined ? watching : auto
+            ? uniqueFolders([...watching, ...targets]) : watching.filter(p => !targets.includes(p)))
+            .filter(p => folders.includes(p));
+          const excluded = exclusionsChanged(options, performance);
+          const cacheChanged = removeText || !sameCache(selection, cache);
+          const prune = cacheChanged || excluded;
           const expanded = options.storage_mib > performance.storage_mib;
-          const refresh = folders.filter(p => !next.includes(p) && (expanded || excluded || !indexFolders.includes(p)));
+          const refresh = folders.filter(p => !next.includes(p) && (expanded || excluded || !indexFolders.includes(p) || (cacheChanged && cacheOverlaps(selection, [p]))));
           const policyChanged = JSON.stringify(resourceOptions(options)) !== JSON.stringify(resourceOptions(performance));
-          if (refresh.length || next.length !== watching.length || (next.length && policyChanged)) {
-            await manage(next, refresh, [], options);
+          if (prune || refresh.length || JSON.stringify(next) !== JSON.stringify(watching) || (next.length && policyChanged)) {
+            try {
+              await manage(next, refresh, [], options, selection, prune);
+            } catch (e) {
+              // A failed cleanup may have stopped the previous background worker.
+              if (prune && watching.length) await manage(watching);
+              throw e;
+            }
             rememberWatches(next);
           }
+          // Save the independent choice before adding a filename-only folder
+          // so a relaunch never interprets it as a legacy document opt-in.
+          changeCache(selection);
           if (folders !== indexFolders) changeIndex(folders);
           if (performance !== options) {
             setPerformance(options);

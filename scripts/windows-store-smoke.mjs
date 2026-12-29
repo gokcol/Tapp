@@ -201,12 +201,15 @@ try {
   await indexSettings.click();
   const indexToggle = page.getByRole('checkbox', { name: 'Local index' });
   assert.equal(await indexToggle.isChecked(), false);
-  await indexToggle.check();
+  assert.equal(await page.getByRole('radio', { name:'Disabled', exact:true }).isChecked(), true);
+  await page.getByRole('radio', { name:'Selected folders', exact:true }).check();
+  await page.getByRole('button', { name:'Use current folders', exact:true }).click();
+  await page.getByRole('button', { name:'Remove cached folder ' + fixture, exact:true }).waitFor();
   await page.getByRole('combobox', {name:'Search as you type'}).selectOption('400');
   await page.getByRole('dialog').getByRole('button', { name:'Apply', exact:true }).click();
   await page.waitForFunction(async root => {
     const s = await window.__TAURI_INTERNALS__.invoke('index_status');
-    return s.ready.includes(root) && !s.running;
+    return s.ready.includes(root) && s.documents > 0 && !s.running;
   }, fixture);
   // Verify each preview independently. A prior successful preview must
   // never satisfy the next assertion while the debounce timer is pending.

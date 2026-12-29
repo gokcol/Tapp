@@ -173,3 +173,116 @@ fn locked_or_unreadable_index_is_distinct_from_a_missing_preview() {
     writer.execute_batch("DROP TABLE scopes").unwrap();
     assert!(check().unwrap_err().contains("Cannot read"));
 }
+
+#[test]
+fn nested_local_queries_use_the_catalog_boundary_and_relative_depth() {
+    let _guard = local::TEST_INDEX.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("Work");
+    let other = dir.path().join("Elsewhere");
+    let db = dir.path().join(local::FILE);
+    let reports = work.join("Dept").join("Reports_%");
+    let archive = reports.join("Archive");
+    let invoices = other.join("Invoices");
+    for folder in [
+        reports.clone(),
+        archive.clone(),
+        reports.with_file_name("Reports_%2"),
+        reports.with_file_name("Reports_%!"),
+        reports.with_file_name("Reports_X"),
+        reports.join(".secret"),
+        invoices.clone(),
+    ] {
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("lantern.txt"), "copper lantern").unwrap();
+    }
+    build_fixture(&db, &[work.clone(), other], Default::default());
+    let mut q = setup(&reports, &db);
+    let file = reports.join("lantern.txt");
+    q.max_depth = 1;
+    for (field, value) in [
+        ("name", "lantern"),
+        ("content", "copper"),
+        ("content", "co"),
+        ("name_or_content", "copper"),
+    ] {
+        q.rules = vec![rule(field, "contains", value)];
+        let (rows, done) = collect(q.clone());
+        assert_eq!(rows.len(), 1, "{field} {value} {done}");
+        assert_eq!(rows[0]["path"], file.to_str().unwrap());
+        assert_eq!(done["warnings"], serde_json::json!([]));
+    }
+    q.rules = vec![rule("kind", "equals", "folder")];
+    assert_eq!(collect(q.clone()).0.len(), 2); // The requested folder and Archive.
+    q.max_depth = 2;
+    q.rules = vec![rule("content", "contains", "copper")];
+    assert_eq!(collect(q.clone()).0.len(), 2);
+    q.roots.push(invoices.to_string_lossy().into_owned());
+    assert_eq!(collect(q.clone()).0.len(), 3);
+    q.policy.excluded_paths = vec![archive.to_string_lossy().into_owned()];
+    assert_eq!(collect(q.clone()).0.len(), 2);
+    fs::write(&file, "changed after indexing").unwrap();
+    assert_eq!(collect(q.clone()).0.len(), 1);
+    q.policy.excluded_paths.clear();
+    for missing in [
+        reports.join(".secret"),
+        work.join("new folder"),
+        dir.path().join("Work2"),
+    ] {
+        fs::create_dir_all(&missing).unwrap();
+        let mut invalid = q.clone();
+        invalid.roots.push(missing.to_string_lossy().into_owned());
+        assert!(validate(&invalid).is_err());
+    }
+    q.policy.folders = "Dept".into();
+    assert!(validate(&q).is_err());
+}
+
+#[test]
+fn nested_local_pages_skip_siblings_and_resume_after_the_last_path() {
+    let _guard = local::TEST_INDEX.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join(local::FILE);
+    let root = dir.path().join("Work");
+    let child = root.join("Reports");
+    fs::create_dir_all(&child).unwrap();
+    for n in 0..520 {
+        fs::write(child.join(format!("hit-{n:03}.txt")), "blue notebook").unwrap();
+    }
+    fs::write(root.join("hit-000.txt"), "blue notebook").unwrap();
+    build_fixture(&db, &[root], Default::default());
+    let mut q = setup(&child, &db);
+    for (field, op, value) in [
+        ("extension", "equals", "txt"),
+        ("name", "contains", "hit"),
+        ("content", "contains", "blue"),
+        ("content", "contains", "no"),
+    ] {
+        q.rules = vec![rule(field, op, value)];
+        let (rows, done) = collect(q.clone());
+        assert_eq!(rows.len(), 520, "{field} {value} {done}");
+        let names: HashSet<_> = rows.iter().map(|r| r["path"].as_str().unwrap()).collect();
+        assert_eq!(names.len(), 520);
+        assert!(names.iter().all(|p| Path::new(p).starts_with(&child)));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn nested_local_refuses_an_intermediate_symlink_after_indexing() {
+    use std::os::unix::fs::symlink;
+    let _guard = local::TEST_INDEX.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join(local::FILE);
+    let root = dir.path().join("Work");
+    let parent = root.join("Reports");
+    let child = parent.join("Archive");
+    fs::create_dir_all(&child).unwrap();
+    build_fixture(&db, &[root], Default::default());
+    let q = setup(&child, &db);
+    assert!(validate(&q).is_ok());
+    let outside = dir.path().join("Outside");
+    fs::rename(&parent, &outside).unwrap();
+    symlink(&outside, &parent).unwrap();
+    assert!(validate(&q).is_err());
+}

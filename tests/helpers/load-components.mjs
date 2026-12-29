@@ -21,6 +21,7 @@ export function loadComponents(entry, nativeModules) {
     });
     const localRequire = name => {
       if (Object.hasOwn(nativeModules, name)) return nativeModules[name];
+      if (name.endsWith('.css')) return {};
       if (name.endsWith('.png')) return name;
       if (name.startsWith('.')) {
         const path = resolve(dirname(filename), name);

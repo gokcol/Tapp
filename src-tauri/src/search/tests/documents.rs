@@ -1097,3 +1097,55 @@ fn benchmark_docx() {
     times.sort_unstable();
     println!("100 DOCX files, 501 paragraphs each, median {:?}", times[2]);
 }
+
+#[test]
+fn document_cache_scope_preserves_hybrid_reads_and_local_filename_results() {
+    use crate::matcher::content::{
+        local, local::policy::DocumentCache, maintenance::build_fixture,
+    };
+    let _guard = local::TEST_INDEX.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("files");
+    let selected = root.join("Reports");
+    let outside = root.join("Reports2");
+    fs::create_dir_all(&selected).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(selected.join("inside.txt"), "annual report").unwrap();
+    fs::write(outside.join("outside.txt"), "annual report").unwrap();
+    let db = dir.path().join(local::FILE);
+    let mut q = request(&root, "annual");
+    q.mode = "hybrid".into();
+    q.local_index = true;
+    q.index_file = Some(db.clone());
+    q.policy.document_cache = Some(DocumentCache::Off);
+    let (rows, done) = collect(q.clone());
+    assert_eq!(rows.len(), 2);
+    assert_eq!(done["reused"], 0);
+    assert!(!db.exists());
+    q.policy.document_cache = Some(DocumentCache::Folders {
+        folders: vec![selected.to_string_lossy().into_owned()],
+    });
+    assert_eq!(collect(q.clone()).0.len(), 2);
+    assert_eq!(local::stats(&db).0, 1);
+    let (rows, done) = collect(q.clone());
+    assert_eq!(rows.len(), 2);
+    assert_eq!(done["reused"], 1);
+    // Previously cached rows outside the new scope must not produce Local hits.
+    build_fixture(&db, &[root], Default::default());
+    assert_eq!(local::stats(&db).0, 2);
+    q.mode = "local".into();
+    let (rows, done) = collect(q.clone());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["name"], "inside.txt");
+    assert!(done["warnings"].to_string().contains("Hybrid"));
+    q.policy.document_cache = Some(DocumentCache::Off);
+    let (rows, done) = collect(q.clone());
+    assert!(rows.is_empty());
+    assert!(done["warnings"].to_string().contains("Hybrid"));
+    q.rules[0] = rule("name_or_content", "contains", "outside");
+    assert_eq!(collect(q.clone()).0[0]["name"], "outside.txt");
+    q.rules[0] = rule("extension", "equals", "txt");
+    let (rows, done) = collect(q);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(done["warnings"], serde_json::json!([]));
+}

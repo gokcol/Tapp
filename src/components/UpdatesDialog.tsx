@@ -8,6 +8,16 @@ import type { UpdatePage, useAppUpdates } from './useAppUpdates';
 // Kept with the application so reading notes never needs a network connection.
 export const releases = [
   {
+    version: '2.2.2', title: 'Control where Tapp Find caches document text',
+    changes: [
+      'Turn off document caching, choose folders and their subfolders, or select a whole disk in Index & OCR.',
+      'Use one list for filenames and document text. Exclude specific folders, skip system files or keep only supported documents.',
+      'Hybrid and Thorough can still search uncached files directly.',
+      'Compact older cached text, see reusable space and set a storage budget up to 8 GiB.',
+      'Index and search graphics-heavy PDFs with lower peak memory use.',
+    ],
+  },
+  {
     version: '2.2.1', title: 'Keep Tapp Find up to date',
     changes: [
       'Check for a new version from the toolbar. Store installations check Microsoft Store.',

@@ -363,9 +363,9 @@ pub(crate) fn run(
         let doc = if operation == Exact {
             None
         } else {
-            let cache = cache
-                .as_ref()
-                .filter(|_| !matcher.excluded_from_index(path, false));
+            let cache = cache.as_ref().filter(|index| {
+                index.allows_document(path) && !matcher.excluded_from_index(path, false)
+            });
             match document(path, &file, &actual, &q, cache, cancel) {
                 Ok(doc) => {
                     if doc.locations.incomplete {

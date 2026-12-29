@@ -244,6 +244,7 @@ fn main() {
             document_tools,
             match_page,
             maintenance::clear_document_index,
+            maintenance::compact_document_index,
             matcher::content::semantic::pack::import_model,
             matcher::content::semantic::pack::model_packs,
             matcher::content::semantic::pack::model_installed,

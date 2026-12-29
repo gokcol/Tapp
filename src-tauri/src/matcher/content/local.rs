@@ -3,7 +3,11 @@
 #[cfg(test)]
 mod benchmark;
 pub(crate) mod catalog;
+pub(crate) mod codec;
+pub(crate) mod compact;
 pub(crate) mod policy;
+mod retain;
+pub(crate) mod scope;
 use super::{Document, Fold};
 use crate::search::Query;
 use rusqlite::{params, Connection, OptionalExtension, Result};
@@ -63,6 +67,7 @@ impl State {
 
 pub(super) struct Index {
     state: Mutex<State>,
+    scope: scope::Scope,
     candidates: Option<(i64, Vec<i64>)>,
     pub hits: AtomicUsize,
     pub failed: AtomicBool,
@@ -174,11 +179,28 @@ fn grams(value: &str) -> Option<String> {
 }
 
 impl Index {
+    pub(crate) fn allows_document(&self, path: &Path) -> bool {
+        self.scope.allows_document(path)
+    }
+
+    pub(crate) fn documents_enabled(&self) -> bool {
+        self.scope.documents_enabled()
+    }
+
     pub(super) fn open(path: &Path, q: &Query) -> Option<Self> {
-        let index = Self::connect(
+        let scope = q.policy.document_scope();
+        if !scope.intersects(&q.roots) {
+            return None;
+        }
+        Self::open_scoped(path, q, scope)
+    }
+
+    pub(super) fn open_scoped(path: &Path, q: &Query, scope: scope::Scope) -> Option<Self> {
+        let index = Self::connect_scoped(
             path,
             if q.mode == "local" { None } else { required(q) },
             &q.policy,
+            scope,
         )?;
         index.start_documents().ok()?;
         Some(index)
@@ -188,6 +210,15 @@ impl Index {
         path: &Path,
         word: Option<String>,
         policy: &policy::Policy,
+    ) -> Option<Self> {
+        Self::connect_scoped(path, word, policy, policy.document_scope())
+    }
+
+    fn connect_scoped(
+        path: &Path,
+        word: Option<String>,
+        policy: &policy::Policy,
+        scope: scope::Scope,
     ) -> Option<Self> {
         let guard = ACTIVE.try_read().ok()?;
         let dir = path.parent()?;
@@ -229,7 +260,7 @@ impl Index {
                 DELETE FROM terms WHERE rowid=old.id;
             END;").ok()?;
         db.execute_batch(catalog::SCHEMA).ok()?;
-        let candidates = word.and_then(|word| {
+        let candidates = word.filter(|_| scope.documents_enabled()).and_then(|word| {
             let last = db
                 .query_row("SELECT coalesce(max(id),0) FROM documents", [], |r| {
                     r.get(0)
@@ -248,6 +279,7 @@ impl Index {
             (rows.len() <= 50000).then_some((last, rows))
         });
         Some(Self {
+            scope,
             state: Mutex::new(State {
                 db,
                 pending: 0,
@@ -305,14 +337,12 @@ impl Index {
     }
 
     pub(super) fn lookup(&self, path: &Path, stamp: &str) -> Lookup {
-        if self.failed.load(Ordering::Relaxed) {
+        if self.failed.load(Ordering::Relaxed) || !self.allows_document(path) {
             return Lookup::Miss;
         }
         let read = || -> Result<Lookup> {
             let state = self.state.lock().unwrap();
             let path = path.as_os_str().as_encoded_bytes();
-            let body =
-                |r: &rusqlite::Row<'_>| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?));
             let result = if let Some((last, rows)) = &self.candidates {
                 // Hybrid can often eliminate the document without fetching
                 // its body. New rows have not gone through this prefilter.
@@ -330,7 +360,7 @@ impl Index {
                 state
                     .db
                     .prepare_cached("SELECT body,locations FROM documents WHERE id=?")?
-                    .query_row([id], body)
+                    .query_row([id], codec::Cached::read)
                     .optional()?
             } else {
                 // Local already selected candidates. Validate the stamp and
@@ -340,17 +370,14 @@ impl Index {
                     .prepare_cached(
                         "SELECT body,locations FROM documents WHERE path=? AND stamp=?",
                     )?
-                    .query_row(params![path, stamp], body)
+                    .query_row(params![path, stamp], codec::Cached::read)
                     .optional()?
             };
             drop(state);
-            let Some((text, bytes)) = result else {
-                return Ok(Lookup::Miss);
-            };
-            Ok(match serde_json::from_slice(&bytes) {
-                Ok(locations) => Lookup::Found(Document { text, locations }),
-                Err(_) => Lookup::Miss,
-            })
+            Ok(result
+                .flatten()
+                .and_then(codec::Cached::decode)
+                .map_or(Lookup::Miss, Lookup::Found))
         };
         match read() {
             Ok(Lookup::Miss) => Lookup::Miss,
@@ -366,11 +393,22 @@ impl Index {
     }
 
     pub(super) fn store(&self, path: &Path, stamp: &str, doc: &Document) {
-        if !self.writable() || doc.locations.incomplete || doc.text.len() > MAX_CACHED_TEXT {
+        if !self.writable()
+            || doc.locations.incomplete
+            || doc.text.len() > MAX_CACHED_TEXT
+            || !self.allows_document(path)
+        {
             return;
         }
         let Ok(loc) = serde_json::to_vec(&doc.locations) else {
             return;
+        };
+        let location_bytes = loc.len();
+        let loc = codec::pack(&loc).unwrap_or(loc);
+        let compressed = codec::pack(doc.text.as_bytes());
+        let stored: &dyn rusqlite::ToSql = match &compressed {
+            Some(bytes) => bytes,
+            None => &doc.text,
         };
         normalized().with_text(&doc.text, false, |body| {
             let mut state = self.state.lock().unwrap();
@@ -379,7 +417,7 @@ impl Index {
             }
             let mut write = || -> Result<()> {
                 // Avoid losing a batch of small documents to one large insert.
-                if state.pending_bytes + body.len() + loc.len() > 1024 * 1024 {
+                if state.pending_bytes + body.len() + location_bytes > 1024 * 1024 {
                     state.commit()?;
                 }
                 if state.pending == 0 {
@@ -395,14 +433,14 @@ impl Index {
                     .prepare_cached(
                         "INSERT INTO documents(path,stamp,body,locations) VALUES(?,?,?,?)",
                     )?
-                    .execute(params![path, stamp, doc.text, loc])?;
+                    .execute(params![path, stamp, stored, loc])?;
                 let id = state.db.last_insert_rowid();
                 state
                     .db
                     .prepare_cached("INSERT INTO terms(rowid,body) VALUES(?,?)")?
                     .execute(params![id, body])?;
                 state.pending += 1;
-                state.pending_bytes += body.len() + loc.len();
+                state.pending_bytes += body.len() + location_bytes;
                 if state.pending >= 64 || state.pending_bytes >= 1024 * 1024 {
                     state.commit()?;
                 }
@@ -425,6 +463,9 @@ impl Index {
 // Background maintenance must not deserialize bodies just to establish freshness.
 impl Index {
     pub(super) fn current(&self, path: &Path, stamp: &str) -> Result<bool> {
+        if !self.allows_document(path) {
+            return Ok(false);
+        }
         self.state
             .lock()
             .unwrap()
@@ -507,56 +548,90 @@ pub(crate) fn stats(path: &Path) -> (u64, u64, u64, Vec<String>) {
 
 #[cfg(test)]
 pub(crate) fn refresh_stats(path: &Path) -> (u64, u64, u64, Vec<String>, Vec<String>) {
-    read_progress(path, false)
+    let p = read_progress(path, false);
+    (p.documents, p.bytes, p.entries, p.ready, p.interrupted)
 }
 
-pub(crate) fn read_progress(path: &Path, brief: bool) -> (u64, u64, u64, Vec<String>, Vec<String>) {
+#[derive(Default)]
+pub(super) struct DatabaseProgress {
+    pub documents: u64,
+    pub bytes: u64,
+    pub reusable_bytes: u64,
+    pub entries: u64,
+    pub ready: Vec<String>,
+    pub interrupted: Vec<String>,
+}
+
+pub(super) fn read_progress(path: &Path, brief: bool) -> DatabaseProgress {
     let Ok(meta) = path.symlink_metadata() else {
         return Default::default();
     };
     if !meta.is_file() {
         return Default::default();
     }
-    let (documents, entries, ready, interrupted) =
-        Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .and_then(|db| {
-                db.busy_timeout(Duration::from_millis(50))?;
-                let docs = if brief {
-                    0
-                } else {
-                    db.query_row("SELECT count(*) FROM documents", [], |r| r.get::<_, i64>(0))?
-                        as u64
-                };
-                let mut ready = Vec::new();
-                let mut entries = 0u64;
-                if let Ok(mut stmt) = db.prepare("SELECT root,entries FROM scopes WHERE ready=1") {
-                    for row in
-                        stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
-                    {
-                        let (root, n) = row?;
-                        ready.push(root);
-                        entries += n as u64;
-                    }
+    Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .and_then(|db| {
+            db.busy_timeout(Duration::from_millis(50))?;
+            let docs = if brief {
+                0
+            } else {
+                db.query_row("SELECT count(*) FROM documents", [], |r| r.get::<_, i64>(0))? as u64
+            };
+            let mut ready = Vec::new();
+            let mut entries = 0u64;
+            if let Ok(mut stmt) = db.prepare("SELECT root,entries FROM scopes WHERE ready=1") {
+                for row in
+                    stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+                {
+                    let (root, n) = row?;
+                    ready.push(root);
+                    entries += n as u64;
                 }
-                // Older indexes have no refresh marker. Only their incomplete
-                // filename snapshots can be identified during the upgrade.
-                let pending = db
-                    .prepare("SELECT root FROM pending_refresh")
-                    .or_else(|_| db.prepare("SELECT root FROM scopes WHERE ready=0"));
-                let mut interrupted = Vec::new();
-                if let Ok(mut stmt) = pending {
-                    for root in stmt.query_map([], |r| r.get(0))? {
-                        interrupted.push(root?);
-                    }
+            }
+            // Older indexes have no refresh marker. Only their incomplete
+            // filename snapshots can be identified during the upgrade.
+            let pending = db
+                .prepare("SELECT root FROM pending_refresh")
+                .or_else(|_| db.prepare("SELECT root FROM scopes WHERE ready=0"));
+            let mut interrupted = Vec::new();
+            if let Ok(mut stmt) = pending {
+                for root in stmt.query_map([], |r| r.get(0))? {
+                    interrupted.push(root?);
                 }
-                Ok((docs, entries, ready, interrupted))
+            }
+            // These pragmas read page metadata without walking the free
+            // list or scanning tables. A concurrent refresh may resize
+            // the file between stat and this read.
+            let reusable_bytes = db
+                .query_row(
+                    "SELECT freelist_count * page_size
+                     FROM pragma_freelist_count, pragma_page_size",
+                    [],
+                    |r| Ok(r.get::<_, i64>(0)? as u64),
+                )
+                .unwrap_or(0)
+                .min(meta.len());
+            Ok(DatabaseProgress {
+                documents: docs,
+                bytes: meta.len(),
+                reusable_bytes,
+                entries,
+                ready,
+                interrupted,
             })
-            .unwrap_or_default();
-    (documents, meta.len(), entries, ready, interrupted)
+        })
+        // Keep the on-disk total visible even when a writer holds the lock.
+        .unwrap_or_else(|_| DatabaseProgress {
+            bytes: meta.len(),
+            ..Default::default()
+        })
 }
 
 impl Index {
     pub(super) fn passages(&self, path: &Path, stamp: &str) -> Option<Vec<u8>> {
+        if !self.allows_document(path) {
+            return None;
+        }
         let state = self.state.lock().unwrap();
         let mut read = state
             .db
@@ -571,7 +646,7 @@ impl Index {
     }
 
     pub(super) fn save_passages(&self, path: &Path, stamp: &str, bytes: &[u8]) {
-        if !self.writable() {
+        if !self.writable() || !self.allows_document(path) {
             return;
         }
         let mut state = self.state.lock().unwrap();

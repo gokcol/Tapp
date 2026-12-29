@@ -37,6 +37,8 @@ type Props = {
   hasCriteria: boolean;
   onDocuments: () => void;
   indexed: boolean;
+  canUseLocal: boolean;
+  cacheActive: boolean;
   ocr: boolean;
   children: React.ReactNode;
 };
@@ -68,7 +70,7 @@ const scopeHelp: Record<SearchScope, string> = {
 export function SearchBar({
   text, setText, scope, setScope, contentSearch, mode, setMode, language, setLanguage, ready, busy, onStart, onStop, onFocusResults,
   workspace, inputRef, languages, onImportPack, advanced, ruleCount,
-  onToggleRules, children, onPreset, onClear, hasCriteria, onDocuments, indexed, ocr,
+  onToggleRules, children, onPreset, onClear, hasCriteria, onDocuments, indexed, canUseLocal, cacheActive, ocr,
   filters, onApplyFilter, onSaveFilter, folderSizes,
 }: Props) {
   const currentMode = modes.find(([key]) => key === mode)!;
@@ -147,13 +149,13 @@ export function SearchBar({
         <label className="choice mode" title={modeTitle}>
           <Layers /><span className="toolbar-label">{currentMode[1]}</span><ChevronDown />
           <select aria-label="Search mode" disabled={folderSizes} value={mode} onChange={e => setMode(e.target.value)}>
-            {modes.map(([key, title, detail]) => <option key={key} value={key} disabled={(contentSearch && key === 'fast') || (key === 'local' && !indexed)}>{title} · {detail}</option>)}
+            {modes.map(([key, title, detail]) => <option key={key} value={key} disabled={(contentSearch && key === 'fast') || (key === 'local' && !canUseLocal)}>{title} · {detail}</option>)}
           </select>
         </label>
-        <button className="document-options" data-active={indexed || ocr}
+        <button className="document-options" data-active={indexed || cacheActive || ocr}
           onClick={onDocuments} aria-haspopup="dialog" disabled={busy} aria-label="Index and OCR settings"
-          title={'Local index ' + (indexed ? 'on' : 'off') + ' · OCR ' + (ocr ? 'on' : 'off')}>
-          <Database /><span className="toolbar-label">{indexed && ocr ? 'Index + OCR' : indexed ? 'Index on' : ocr ? 'OCR on' : 'Index & OCR'}</span>
+          title={'Local index ' + (indexed ? 'on' : 'off') + ' · Document cache ' + (cacheActive ? 'enabled' : 'off here') + ' · OCR ' + (ocr ? 'on' : 'off')}>
+          <Database /><span className="toolbar-label">{indexed && ocr ? 'Index + OCR' : indexed ? 'Index on' : ocr ? 'OCR on' : cacheActive ? 'Cache on' : 'Index & OCR'}</span>
         </button>
         <label className="choice language" title={languageTitle}>
           <Languages /><span className="toolbar-label">{languages[language].name}</span><ChevronDown />

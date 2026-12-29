@@ -305,19 +305,22 @@ fn mounted_volumes() -> Vec<Volume> {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn linux_mount(line: &str) -> Option<(&str, String)> {
+pub(crate) fn linux_mount_path(path: &str) -> String {
     // mountinfo escapes spaces, tabs, newlines and literal backslashes. Decode
     // the backslashes last so a literal "\040" stays part of the folder name.
+    path.replace(r"\040", " ")
+        .replace(r"\011", "\t")
+        .replace(r"\012", "\n")
+        .replace(r"\134", "\\")
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn linux_mount(line: &str) -> Option<(&str, String)> {
     let (before, after) = line.split_once(" - ")?;
     let mut fields = before.split_ascii_whitespace();
     let device = fields.nth(2)?;
     let root = fields.next()?;
-    let path = fields
-        .next()?
-        .replace(r"\040", " ")
-        .replace(r"\011", "\t")
-        .replace(r"\012", "\n")
-        .replace(r"\134", "\\");
+    let path = linux_mount_path(fields.next()?);
     let mut fs = after.split_ascii_whitespace();
     let kind = fs.next()?;
     let source = fs.next()?.strip_prefix("/dev/")?;

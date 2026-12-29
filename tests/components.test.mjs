@@ -32,6 +32,7 @@ const { AppLayout } = loadComponents(fileURLToPath(new URL('../src/components/Ap
     if (command === 'model_packs') return { compact: true, precision: false };
     if (command === 'import_model') return 'precision';
     if (command === 'index_status') return indexState;
+    if (command === 'compact_document_index') return 128 * 1024 * 1024;
     if (command === 'process_memory') return 20_000_000;
     if (command === 'manage_index') return indexRequest;
     if (command === 'discover') return nextReport;
@@ -1651,6 +1652,8 @@ test('indexing is opt-in by folder and OCR is only sent on content queries', asy
   const index = container.querySelector('[aria-label="Local index"]');
   assert.equal(index.checked, false);
   await click(index);
+  await click(container.querySelector('[aria-label="Selected folders"]'));
+  await click(button('Use current folders'));
   await change(container.querySelector('[aria-label="OCR language"]'), 'tur');
   await click(button('Apply'));
   await change(searchMode(), 'thorough');
@@ -1699,7 +1702,8 @@ test('automatic indexing is opt-in, can be paused and removed by folder', async 
   await click(auto);
   await click(button('Apply'));
   const actions = () => calls.filter(c => c.command === 'manage_index').map(c => c.args);
-  assert.deepEqual(actions().at(-1), { watch: ['/sample'], refresh: [], forget: [] });
+  assert.deepEqual(actions().at(-1), { watch: ['/sample'], refresh: [], forget: [],
+    policy: { workers: 2, cache_mib: 4, storage_mib: 512, idle: false, folders: '', patterns: '', document_cache: { mode: 'off' } } });
   await click(button('Index and OCR settings'));
   await click(button('Pause'));
   assert.deepEqual(actions().at(-1).watch, []);
@@ -1848,7 +1852,7 @@ test('index controls persist across launches and require confirmation for rebuil
   await change(container.querySelector('[placeholder="build, node_modules"]'), 'build');
   await click(container.querySelector('.index-options input[type="checkbox"]'));
   await click(button('Apply'));
-  assert.deepEqual(actions()[0].policy, { workers: 1, cache_mib: 2, storage_mib: 256, idle: true, folders: 'build', patterns: '' });
+  assert.deepEqual(actions()[0].policy, { workers: 1, cache_mib: 2, storage_mib: 256, idle: true, folders: 'build', patterns: '', document_cache: { mode: 'off' } });
   await unmount();
   await mount();
   await click(button('Index and OCR settings'));
@@ -2303,6 +2307,8 @@ test('Index & OCR prevents a second commit or late dismissal, and failed Apply c
 test('unrelated Index & OCR changes preserve partial indexing and mixed folder watches', async () => {
   for (const indexed of [['/a'], ['/a', '/b']]) {
     await unmount();
+    // Each case starts with its own pre-2.2.2 preferences.
+    localStorage.removeItem('tapp-document-cache');
     localStorage.setItem('myfind-roots', JSON.stringify(['/a', '/b']));
     localStorage.setItem('tapp-index-folders', JSON.stringify(indexed));
     localStorage.setItem('tapp-watch-folders', JSON.stringify(['/a']));
@@ -2310,8 +2316,8 @@ test('unrelated Index & OCR changes preserve partial indexing and mixed folder w
     const updates = () => calls.filter(c => c.command === 'manage_index').length;
     const startup = updates();
     await click(button('Index and OCR settings'));
-    const name = indexed.length === 1 ? 'Local index' : 'Update automatically';
-    assert.equal(container.querySelector('[aria-label="' + name + '"]').indeterminate, true);
+    assert.equal(container.querySelector('[aria-label="Cached folders"]').children.length, indexed.length);
+    assert.equal(container.querySelector('[aria-label="Update automatically"]').indeterminate, indexed.length > 1);
     await change(container.querySelector('[aria-label="OCR language"]'), 'tur');
     await click(button('Apply'));
     assert.equal(updates(), startup);
@@ -2368,6 +2374,7 @@ test('performance presets preserve disk budget, exclusions, model, opt-ins and c
   await click(button('Apply'));
   assert.deepEqual(JSON.parse(localStorage.getItem('tapp-performance')), {
     ...saved, workers: 4, cache_mib: 8, live: 0, continuous: true, idle: false, statistics: false,
+    exclude_system: false, documents_only: false, excluded_paths: [],
   });
   await change(queryInput(), 'test');
   await click(button('Search'));
@@ -2379,7 +2386,7 @@ test('performance presets preserve disk budget, exclusions, model, opt-ins and c
 
 test('search statistics sample memory on completion only and clear on a new search', async () => {
   await click(button('Index and OCR settings'));
-  await click(container.querySelector('.live-setting input[type=checkbox]'));
+  await click(container.querySelector('[aria-label="Show search statistics"]'));
   await click(button('Apply'));
   await change(queryInput(), 'test');
   await click(button('Search'));
@@ -2400,7 +2407,9 @@ test('restart recovers only opted-in incomplete manual indexes and avoids duplic
   indexState = { interrupted: ['/sample', '/watch', '/removed'], ready: ['/done'], documents: 2, bytes: 4096 };
   await mount();
   assert.deepEqual(calls.filter(c => c.command === 'manage_index').map(c => c.args),
-    [{ refresh: ['/sample'], watch: ['/watch'], forget: [] }]);
+    [{ refresh: ['/sample'], watch: ['/watch'], forget: [],
+      policy: { workers: 2, cache_mib: 4, storage_mib: 512, idle: false, folders: '', patterns: '',
+        document_cache: { mode: 'folders', folders: ['/sample', '/watch', '/done'] } } }]);
   await click(button('Index and OCR settings'));
   await click(button('Cancel'));
   assert.equal(calls.filter(c => c.command === 'manage_index').length, 1);
@@ -2437,6 +2446,40 @@ test('global storage remains visible outside indexed roots and links to manageme
   } finally { delete document.visibilityState; }
 });
 
+test('the 8 GiB index limit persists, refreshes existing folders and keeps the same memory settings', async () => {
+  const budget = () => container.querySelector('[aria-label="Index storage budget"]');
+  const resources = () => [...container.querySelectorAll('.index-options select')].map(s => +s.value);
+  const saved = () => JSON.parse(localStorage.getItem('tapp-performance'));
+  await click(button('Index and OCR settings'));
+  assert.equal(budget().value, '512');
+  assert.deepEqual([...budget().options].slice(-2).map(o => [o.value, o.textContent]),
+    [['4096', '4 GiB'], ['8192', '8 GiB']]);
+  assert.deepEqual(resources(), [2, 4]);
+  await click(container.querySelector('[aria-label="Local index"]'));
+  await change(budget(), '4096');
+  await click(button('Apply'));
+  const previous = saved();
+  assert.equal(previous.storage_mib, 4096);
+  await unmount();
+  await mount();
+  await click(button('Index and OCR settings'));
+  assert.equal(budget().value, '4096');
+  await change(budget(), '8192');
+  await click(button('Apply'));
+  assert.deepEqual(saved(), { ...previous, storage_mib: 8192 });
+  const { refresh, policy } = calls.filter(c => c.command === 'manage_index').at(-1).args;
+  assert.deepEqual(refresh, ['/sample']);
+  assert.equal(policy.storage_mib, 8192);
+  await unmount();
+  indexState = { bytes: 6 * 1024 ** 3, documents: 3, entries: 4, ready: ['/sample'], interrupted: [] };
+  await mount();
+  await click(button('Index and OCR settings'));
+  assert.equal(budget().value, '8192');
+  assert.deepEqual(resources(), [2, 4]);
+  assert.match(container.textContent, /6 GiB of 8 GiB used/);
+  assert.match(container.textContent, /75% used · 2 GiB remaining/);
+});
+
 test('a retained index over budget shows its actual size and confirms before clearing', async () => {
   indexState = { bytes: 768 * 1024 * 1024, documents: 8, entries: 10, ready: [], interrupted: [] };
   await click(button('Index and OCR settings'));
@@ -2451,6 +2494,30 @@ test('a retained index over budget shows its actual size and confirms before cle
   await click(button('Confirm deletion for all folders'));
   assert.equal(calls.filter(c => c.command === 'clear_document_index').length, 1);
   assert.match(container.textContent, /0 MiB of 512 MiB used/);
+});
+
+test('free SQLite pages remain part of the file size and appear separately as reusable space', async () => {
+  await unmount();
+  const MiB = 1024 ** 2;
+  indexState = { bytes: 512 * MiB, reusable_bytes: 128 * MiB, documents: 7, ready: [], interrupted: [] };
+  Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+  try {
+    await mount();
+    const indicator = container.querySelector('.index-health');
+    assert.match(indicator.textContent, /512 MiB \/ 512 MiB/);
+    const description = '512 MiB of 512 MiB used on disk · 128 MiB reusable inside the index';
+    assert.ok(indicator.title.includes(description));
+    await click(indicator);
+    const meter = container.querySelector('[role=meter]');
+    assert.equal(meter.getAttribute('aria-valuenow'), '100');
+    assert.equal(meter.getAttribute('aria-valuetext'), description);
+    assert.match(container.textContent, /100% used · Budget reached/);
+    assert.match(container.textContent, /128 MiB reusable inside the index/);
+    await click(button('Cancel'));
+    indexState.reusable_bytes = 0;
+    await click(indicator);
+    assert.doesNotMatch(container.querySelector('.index-storage').textContent, /reusable/);
+  } finally { delete document.visibilityState; }
 });
 
 test('ranking previews replace one another, never duplicate the final set, and expire on Stop', async () => {
@@ -2619,4 +2686,189 @@ test('a temporary installation detection error requires identification before a 
   assert.equal(updateChecks().length, 1);
   assert.equal(savedUpdates().channel, 'store');
   assert.match(container.querySelector('dialog').textContent, /up to date/);
+});
+
+test('selected folders build filename and text caches independently of the current search', async () => {
+  const radio = name => container.querySelector('[aria-label="' + name + '"]');
+  const key = 'tapp-document-cache';
+  const actions = () => calls.filter(c => c.command === 'manage_index');
+  await click(button('Index and OCR settings'));
+  assert.equal(radio('Disabled').checked, true);
+  await click(radio('Selected folders'));
+  assert.ok(button('Apply').disabled);
+  chosenFolders = ['/sample/invoices', '/sample/invoices/', '/work'];
+  await click(button('Add folders…'));
+  assert.equal(radio('Cached folders').children.length, 2);
+  await click(button('Remove cached folder /work'));
+  assert.equal(radio('Local index'), null);
+  assert.equal(radio('Update automatically').checked, false);
+  await click(button('Apply'));
+  const selection = { mode: 'folders', folders: ['/sample/invoices'] };
+  assert.deepEqual(JSON.parse(localStorage.getItem(key)), selection);
+  assert.deepEqual(actions().at(-1).args.policy.document_cache, selection);
+  assert.deepEqual(actions().at(-1).args.refresh, selection.folders);
+  assert.deepEqual(JSON.parse(localStorage.getItem('tapp-index-folders')), selection.folders);
+  await unmount();
+  await mount();
+  await change(queryScope(), 'content');
+  await change(queryInput(), 'invoice');
+  await click(button('Search'));
+  assert.equal(lastSearch().query.local_index, true);
+  assert.deepEqual(lastSearch().query.policy.document_cache, selection);
+  await results([]);
+  chosenFolders = ['/sample/invoices2'];
+  await chooseFolders();
+  await click(button('Search'));
+  assert.equal(lastSearch().query.local_index, undefined);
+  await results([]);
+  chosenFolders = ['/sample/invoices/2026'];
+  await chooseFolders();
+  assert.equal(searchMode().querySelector('[value="local"]').disabled, false);
+  await change(searchMode(), 'local');
+  await click(button('Search'));
+  assert.equal(lastSearch().query.mode, 'local');
+  assert.equal(lastSearch().query.local_index, true);
+  await results([]);
+});
+
+test('Windows Local search requires matching folder case while Hybrid overlap and exclusions ignore case', async () => {
+  await unmount();
+  const folders = ['C:\\Work', '\\\\Host\\Share\\Reports'];
+  localStorage.setItem('tapp-index-folders', JSON.stringify(folders));
+  localStorage.setItem('tapp-performance', JSON.stringify({ excluded_paths: ['c:\\work\\PRIVATE'] }));
+  await mount();
+  await change(queryScope(), 'content');
+  await change(queryInput(), 'invoice');
+  const localDisabled = () => searchMode().querySelector('[value="local"]').disabled;
+  chosenFolders = ['C:/Work/2026/', '\\\\Host\\Share\\Reports\\May'];
+  await chooseFolders();
+  assert.equal(localDisabled(), false);
+  await change(searchMode(), 'local');
+  for (const paths of [['C:\\work\\2026'], ['C:\\Work', '\\\\Host\\Share\\reports']]) {
+    chosenFolders = paths;
+    await chooseFolders();
+    assert.equal(localDisabled(), true);
+    assert.equal(searchMode().value, 'hybrid');
+    await click(button('Search'));
+    assert.equal(lastSearch().query.mode, 'hybrid');
+    assert.equal(lastSearch().query.local_index, true);
+    await results([]);
+  }
+  chosenFolders = ['C:\\Work\\Private\\Notes'];
+  await chooseFolders();
+  assert.equal(localDisabled(), true);
+});
+
+test('disabling cache asks before removing text, keeps watched filenames and allows direct search', async () => {
+  await unmount();
+  for (const key of ['tapp-index-folders', 'tapp-watch-folders']) localStorage.setItem(key, '["/sample"]');
+  await mount();
+  const actions = () => calls.filter(c => c.command === 'manage_index');
+  await click(button('Index and OCR settings'));
+  assert.ok(container.querySelector('[aria-label="Selected folders"]').checked);
+  await click(container.querySelector('[aria-label="Disabled"]'));
+  await click(button('Apply'));
+  assert.match(container.textContent, /remove all cached text/);
+  await click(button('Keep index'));
+  assert.equal(actions().length, 1);
+  await click(button('Apply'));
+  await click(button('Apply and remove text'));
+  assert.equal(actions().at(-1).args.pruneCache, true);
+  assert.deepEqual(actions().at(-1).args.watch, ['/sample']);
+  assert.deepEqual(actions().at(-1).args.policy.document_cache, { mode: 'off' });
+  assert.equal(calls.some(c => c.command === 'clear_document_index'), false);
+  await unmount();
+  await mount();
+  assert.equal(actions().at(-1).args.policy.document_cache.mode, 'off');
+  await change(queryInput(), 'invoice');
+  await change(searchMode(), 'local');
+  await click(button('Search'));
+  assert.equal(lastSearch().query.mode, 'local');
+  await results([]);
+  await change(queryScope(), 'content');
+  assert.equal(searchMode().value, 'hybrid');
+  assert.ok(searchMode().querySelector('[value="local"]').disabled);
+  await click(button('Search'));
+  assert.equal(lastSearch().query.mode, 'hybrid');
+  assert.equal(lastSearch().query.local_index, undefined);
+  await results([]);
+});
+
+test('whole disk needs an explicit disk, respects Cancel and never schedules a whole-drive crawl', async () => {
+  const choose = () => container.querySelector('[aria-label="Cache disk"]');
+  locations = { volumes: [{name:'Main', path:'/', startup:true}, {name:'External', path:'/Volumes/USB', external:true}] };
+  for (const action of ['Cancel', 'Apply']) {
+    await click(button('Index and OCR settings'));
+    await click(container.querySelector('[aria-label="Whole disk"]'));
+    assert.ok(button('Apply').disabled);
+    await change(choose(), '/');
+    await click(button(action));
+    if (action === 'Cancel') {
+      assert.equal(localStorage.getItem('tapp-document-cache'), null);
+      assert.equal(calls.some(c => c.command === 'manage_index'), false);
+    }
+  }
+  const current = calls.filter(c => c.command === 'manage_index').at(-1).args;
+  assert.deepEqual(current.policy.document_cache, { mode: 'disk', disk: '/' });
+  assert.deepEqual([current.watch, current.refresh, current.forget], [[], [], []]);
+  await unmount();
+  await mount();
+  await click(button('Index and OCR settings'));
+  assert.equal(choose().value, '/');
+  await change(choose(), '/Volumes/USB');
+  await click(button('Apply'));
+  await click(button('Keep index'));
+  await click(button('Cancel'));
+  assert.deepEqual(JSON.parse(localStorage.getItem('tapp-document-cache')), { mode: 'disk', disk: '/' });
+});
+
+test('compaction reports space reclaimed and does not reset folder preferences', async () => {
+  indexState = { bytes: 512 * 1024 ** 2, entries: 200, documents: 10, running: false };
+  await click(button('Index and OCR settings'));
+  await click(button('Compact index'));
+  assert.match(container.textContent, /Freed 128 MiB on disk/);
+  assert.equal(calls.filter(c => c.command === 'compact_document_index').length, 1);
+  assert.equal(calls.some(c => ['manage_index', 'clear_document_index'].includes(c.command)), false);
+  await click(button('Cancel'));
+});
+
+test('shared exclusions persist, nested duplicates collapse and a narrower selection stops old watches', async () => {
+  const field = label => container.querySelector('[aria-label="' + label + '"]');
+  const actions = () => calls.filter(c => c.command === 'manage_index');
+  await click(button('Index and OCR settings'));
+  await click(field('Selected folders'));
+  chosenFolders = ['/docs/old', '/docs', '/docs2'];
+  await click(button('Add folders…'));
+  chosenFolders = ['/docs/private', '/docs/private/2026', '/docs2/skip'];
+  await click(button('Exclude folders…'));
+  assert.equal(field('Excluded folders').children.length, 2);
+  await click(button('Stop excluding /docs2/skip'));
+  await click(field('Skip system files and folders'));
+  await click(field('Supported documents only'));
+  await click(field('Update automatically'));
+  await click(button('Apply'));
+  const first = actions().at(-1).args;
+  assert.deepEqual(first.policy.document_cache.folders, ['/docs','/docs2']);
+  assert.deepEqual(first.watch, first.policy.document_cache.folders);
+  assert.deepEqual(first.refresh, []);
+  assert.deepEqual(first.policy.excluded_paths, ['/docs/private']);
+  assert.equal(first.policy.exclude_system, true);
+  assert.equal(first.policy.documents_only, true);
+  await unmount();
+  await mount();
+  assert.deepEqual(actions().at(-1).args.policy, first.policy);
+  await click(button('Index and OCR settings'));
+  assert.ok(field('Skip system files and folders').checked);
+  assert.ok(field('Supported documents only').checked);
+  await click(button('Remove cached folder /docs'));
+  const before = actions().length;
+  await click(button('Apply'));
+  assert.equal(actions().length, before);
+  await click(button('Apply and remove data'));
+  const narrowed = actions().at(-1).args;
+  assert.equal(narrowed.pruneCache, true);
+  assert.deepEqual(narrowed.watch, ['/docs2']);
+  assert.deepEqual(narrowed.policy.document_cache.folders, ['/docs2']);
+  assert.deepEqual(JSON.parse(localStorage.getItem('tapp-index-folders')), ['/docs2']);
+  assert.deepEqual(JSON.parse(localStorage.getItem('tapp-watch-folders')), ['/docs2']);
 });

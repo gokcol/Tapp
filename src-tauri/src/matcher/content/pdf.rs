@@ -1,3 +1,5 @@
+mod graphics;
+
 use super::{Document, MAX_TEXT};
 use lopdf::{dictionary, LoadOptions, Object};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,6 +41,9 @@ pub(super) fn extract(
         None
     };
 
+    // Reuse a temporary stream ID. Pages can share original streams, so
+    // only redirect the page being read and restore its reference afterwards.
+    let scratch = (pdf.max_id.checked_add(1).ok_or("unreadable")?, 0);
     let mut text = String::new();
     let mut page_starts = Vec::with_capacity(pages.len());
     let mut ocr_pages = Vec::new();
@@ -52,9 +57,28 @@ pub(super) fn extract(
                 .map_err(|_| "unreadable")?
                 .set("Kids", vec![Object::Reference(page)]);
         }
+        let mut content = pdf
+            .get_page_content_with_limit(page, MAX_TEXT)
+            .map_err(|_| "unreadable")?;
+        graphics::trim(&mut content, cancel)?;
+        // lopdf appends a newline after each stream, including the temporary
+        // one. Avoid counting that final separator against the byte limit.
+        if content.last() == Some(&b'\n') {
+            content.pop();
+        }
+        pdf.set_object(scratch, lopdf::Stream::new(dictionary! {}, content));
+        let dict = pdf.get_dictionary_mut(page).map_err(|_| "unreadable")?;
+        let original = dict.remove(b"Contents");
+        dict.set("Contents", scratch);
         let mut body = pdf
             .extract_text_with_limit(&[1], MAX_TEXT)
             .map_err(|_| "unreadable")?;
+        pdf.objects.remove(&scratch);
+        let dict = pdf.get_dictionary_mut(page).map_err(|_| "unreadable")?;
+        dict.remove(b"Contents");
+        if let Some(original) = original {
+            dict.set("Contents", original);
+        }
         if !language.is_empty() && !incomplete && body.trim().is_empty() {
             let number = page_starts.len() + 1;
             // Keep native text available even if Poppler is missing or an
@@ -107,6 +131,12 @@ mod tests {
             "Encoding" => "WinAnsiEncoding",
         });
         let resources = pdf.add_object(dictionary! { "Font" => dictionary! { "F1" => font } });
+        let mut drawing = b"BT /F1 12 Tf (Amount ) Tj ET\n".to_vec();
+        drawing.extend(b"q 1 2 m 3 4 l S Q\n".repeat(10_000));
+        drawing.extend_from_slice(br"BT /F1 12 Tf (42 \200) Tj ET");
+        let mut shared = Stream::new(dictionary! {}, drawing);
+        shared.compress().unwrap();
+        let shared = pdf.add_object(shared);
         let mut kids = Vec::new();
         for n in 1..=120 {
             // A blank page must advance the locator, too.
@@ -115,7 +145,11 @@ mod tests {
             } else {
                 format!(r"BT /F1 12 Tf (Amount {n} \200) Tj ET")
             };
-            let contents = pdf.add_object(Stream::new(dictionary! {}, stream.into_bytes()));
+            let contents = if n == 42 || n == 43 {
+                shared
+            } else {
+                pdf.add_object(Stream::new(dictionary! {}, stream.into_bytes()))
+            };
             let id = pdf.add_object(dictionary! {
                 "Type" => "Page", "Parent" => root, "Contents" => contents,
             });
@@ -148,7 +182,11 @@ mod tests {
             if n == 60 {
                 assert!(page.is_empty());
             } else {
-                assert_eq!(page, format!("Amount {n} €"));
+                if matches!(n, 42 | 43) {
+                    assert_eq!(page, "Amount \n42 €");
+                } else {
+                    assert_eq!(page, format!("Amount {n} €"));
+                }
                 assert_eq!(
                     doc.section().excerpt(start..start + 6).location,
                     format!("Page {n}")
