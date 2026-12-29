@@ -57,8 +57,9 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   const [showSidebar, setShowSidebar] = useState(() => localStorage.getItem('myfind-sidebar') === 'true');
   const [dialog, setDialog] = useState<UpdatePage | 'search' | 'documents' | 'within' | 'explore' | FilterDialogState |
     { type: 'delete-search'; index: number } | { type: 'appearance'; value: Appearance; sidebar: boolean } | null>(null);
-  const updatePage = dialog === 'updates' || dialog === 'whats-new' ? dialog : null;
-  const updates = useAppUpdates(updatePage ?? (dialog ? 'blocked' : null), setDialog);
+  const updatePage = dialog === 'updates' || dialog === 'whats-new' || dialog === 'about' || dialog === 'help' ? dialog : null;
+  const openSettings = () => setDialog({ type: 'appearance', value: appearance, sidebar: showSidebar });
+  const updates = useAppUpdates(updatePage ?? (dialog ? 'blocked' : null), setDialog, openSettings);
   const preview = dialog && typeof dialog === 'object' && dialog.type === 'appearance' ? dialog : null;
   const display = preview?.value ?? appearance;
   const sidebar = preview?.sidebar ?? showSidebar;
@@ -247,7 +248,10 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
       if (dialog || event.defaultPrevented || event.isComposing) return;
       if ((event.metaKey || event.ctrlKey) && event.key === ',') {
         event.preventDefault();
-        setDialog({ type: 'appearance', value: appearance, sidebar: showSidebar });
+        openSettings();
+      } else if (event.key === 'F1' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+        event.preventDefault();
+        setDialog('help');
       } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
         event.preventDefault();
         inputRef.current?.focus();
@@ -571,7 +575,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
           onDocuments={() => setDialog('documents')} indexed={indexed} canUseLocal={canUseLocal} cacheActive={cacheActive} ocr={!!ocrLanguage}
           workspace={<WorkspaceBar updates={updates} sidebar={sidebar} controls={controls} library={library} navigation={navigation} busy={busy} onNew={newSearch}
             onSave={() => { if (checkCriteria()) setDialog('search'); }}
-            onAppearance={() => setDialog({ type: 'appearance', value: appearance, sidebar: showSidebar })} />}
+            onAppearance={openSettings} />}
           text={draft.text} setText={editQuery} inputRef={inputRef} onFocusResults={focusResults}
           scope={draft.scope} setScope={draft.setScope} contentSearch={draft.contentSearch}
           mode={mode} setMode={draft.setMode} language={draft.language} setLanguage={draft.setLanguage}
@@ -666,7 +670,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
         </footer>
       </main>
 
-      {updatePage && <UpdatesDialog page={updatePage} updates={updates} onPage={setDialog} onClose={() => setDialog(null)} />}
+      {updatePage && <UpdatesDialog page={updatePage} updates={updates} onClose={() => setDialog(null)} />}
       {dialog === 'explore' && <Explore rows={filteredRows} current={selected} actions={actions}
         query={{ ...jobRefOptions.current, rules: [], local_index: cacheActive || (jobRefOptions.current.mode === 'local' && indexed),
           ocr_language: ocrLanguage, policy: resourceOptions(performance, cache).policy }}

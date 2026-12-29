@@ -1,8 +1,8 @@
-# Tapp Find 2.2.2
+# Tapp Find 2.2.3
 
 **File & Content Search**
 
-[Version 2.2.2](docs/release-2.2.2.md) lets you choose which folders to index, exclude subfolders and reclaim disk space. Open [Index & OCR](#index--ocr) to manage filename and document caching together.
+[Version 2.2.3](docs/release-2.2.3.md) adds offline search tutorials, a new About card and a separate update view. Press **F1** for help or open [Help and app information](#help-and-app-updates) beside the gear.
 
 A local desktop file finder for macOS, Windows, and Linux. Built with Rust, Tauri 2, React, and TypeScript.
 
@@ -233,7 +233,8 @@ Results appear as the search runs. Select a file for details or double-click to 
 | Shortcut | Action |
 | --- | --- |
 | Cmd/Ctrl+F | Select the search text |
-| Cmd/Ctrl+, | Open Appearance |
+| Cmd/Ctrl+, | Open Appearance (Settings… on the Mac app menu) |
+| F1 | Open Help & tutorials |
 | Down Arrow in either search field | Select the first visible result |
 | Enter on a result | Open the file or folder |
 | Cmd/Ctrl+Enter on a result | Reveal in the file manager |
@@ -247,13 +248,15 @@ Use **×**, **Escape** or **Cancel** to discard pending edits. **Apply** saves s
 
 In **Index & OCR**, folder actions, **Compact index** and model imports take effect immediately. Clearing, rebuilding or removing index data asks for confirmation first. Choose **Keep index** to return to settings without changing the index. Cancelling settings cannot undo a confirmed action.
 
-## App updates
+## Help and app updates
 
-Open **App updates and What’s New** beside **Appearance**. On macOS, you can also use the **Tapp Find** menu.
+Open **Help and app information** beside the gear. On macOS, use **Help → Help & tutorials** or the **Tapp Find** menu for About, release notes, updates and settings.
 
-- **What’s New** shows release notes saved with the app. You can read them offline.
-- **Updates → Check for Updates** checks for a newer version now.
-- **Automatically check for updates** is off by default. Turn it on for a daily check while Tapp Find is open. If a check fails, the app retries later. **Index & OCR → Update automatically** separately controls folder indexing.
+- **Help & tutorials** includes examples for finding files, searching inside documents, reusing filters and troubleshooting missing results. Press **Escape** to return to your search.
+- **About Tapp Find** shows your edition. Select the version to copy it for a support request.
+- **What’s New** shows this version’s highlights. Expand a previous version to read its notes. Help and release notes work offline.
+- **Check for Updates…** starts a check. If it fails, choose **Retry** or open the official release page.
+- **Automatically check for updates** is off by default. Enable it in **Updates** to check at most once every 24 hours while Tapp Find is open, even after a failed attempt. Choose **Dismiss update notice** in the Help menu to hide the badge. **Index & OCR → Update automatically** controls folder indexing separately.
 
 Standalone copies check GitHub for stable releases that match your operating system and processor. Microsoft Store installations use the Store for checks and updates. Tapp Find never downloads or installs an update in the background. The Store’s own automatic update settings still apply. [What an update check shares](PRIVACY.md#app-updates).
 
@@ -270,6 +273,8 @@ English, German, French, Spanish and Turkish support common phrases for PDFs, im
 Use **Import language pack** beside the language selector to load a local JSON file. See [the Italian example](languages/it.json). Interface labels are in English.
 
 ## Build
+
+The default macOS build uses GitHub releases. The `mac-app-store` Cargo feature disables independent checks for Apple distribution. Until a published Tapp Find listing ID is configured in `src-tauri/src/updates/distribution.rs`, that edition hides the App Store and review links.
 
 Install Node.js 22+, Rust stable, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS.
 

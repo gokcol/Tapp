@@ -77,24 +77,32 @@ try {
   assert.ok(await page.locator('.workspace-bar').evaluate(el => el.scrollWidth <= el.clientWidth));
   // The disposable MSIX is sideloaded. Check that it stays on the Store
   // channel and explains why no live Store lookup is possible.
-  await page.getByRole('button', {name:'App updates and What’s New', exact:true}).click();
-  const updates = page.getByRole('dialog', {name:'Tapp Find', exact:true});
-  const updateButton = name => updates.getByRole('button', {name, exact:true});
+  const helpMenu = page.getByRole('button', {name:'Help and app information', exact:true});
+  const chooseInfo = async (item, title = item) => {
+    await helpMenu.click();
+    await page.getByRole('menuitem', {name:item, exact:true}).click();
+    const view = page.getByRole('dialog', {name:title, exact:true});
+    await view.waitFor();
+    return view;
+  };
   const {version} = JSON.parse(await readFile('package.json', 'utf8'));
-  await updateButton('What’s New').click();
-  await updates.getByRole('button', {name:'What’s New', exact:true, pressed:true}).waitFor();
-  await updates.filter({hasText:version}).waitFor();
-  await updateButton('Updates').click();
-  await updates.getByRole('button', {name:'Updates', exact:true, pressed:true}).waitFor();
-  await updates.filter({hasText:'Microsoft Store'}).waitFor();
-  const automatic = updates.getByRole('checkbox', {name:'Automatically check for updates', exact:true});
-  assert.equal(await automatic.isChecked(), false);
-  await updateButton('Check for Updates').click();
+  const about = await chooseInfo('About Tapp Find');
+  await about.filter({hasText:'Rate on Microsoft Store'}).waitFor();
+  assert.ok((await about.innerText()).includes(version));
+  assert.doesNotMatch(await about.innerText(), /GitHub/i);
+  await about.getByRole('button', {name:/^What’s New/}).click();
+  const notes = page.getByRole('dialog', {name:'What’s New', exact:true});
+  await notes.filter({hasText:version}).waitFor();
+  assert.equal(await page.locator('dialog[open]').count(), 1);
+  await page.keyboard.press('Escape');
+  await notes.waitFor({state:'hidden'});
+  const updates = await chooseInfo('Check for Updates…', 'Updates');
   await updates.filter({hasText:'sideloaded Windows package'}).waitFor();
   assert.match(await updates.innerText(), /Microsoft Store/);
-  assert.doesNotMatch(await updates.innerText(), /GitHub/i);
+  assert.doesNotMatch(await updates.innerText(), /GitHub|up to date/i);
+  const automatic = updates.getByRole('checkbox', {name:'Automatically check for updates', exact:true});
   assert.equal(await automatic.isChecked(), false);
-  await updateButton('Done').click();
+  await updates.getByText('Close', {exact:true}).click();
   await updates.waitFor({state:'hidden'});
   const query = page.getByRole('textbox', {name:'Search query', exact:true});
   const results = page.getByRole('group', {name:'Search results', exact:true});

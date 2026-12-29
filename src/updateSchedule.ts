@@ -1,15 +1,17 @@
 export const UPDATE_KEY = 'tapp-app-updates';
-export type UpdateInfo = { installed: string, channel: 'github' | 'store' };
-export type UpdateReport = UpdateInfo & { available: boolean, version: string | null };
+export type UpdateInfo = {
+  installed: string;
+  channel: 'github' | 'store' | 'apple';
+  platform: 'macos' | 'windows' | 'linux';
+  listing: boolean;
+};
+export type UpdateReport = Pick<UpdateInfo, 'installed' | 'channel'> & { available: boolean, version: string | null };
 export type UpdatePreferences = UpdateInfo & {
-  automatic: boolean, lastCheck: number, retryAt: number, report: UpdateReport | null,
+  automatic: boolean, lastCheck: number, lastAttempt: number, failed: boolean, report: UpdateReport | null,
   dismissed: string | null, seenNotes: string | null,
 };
 
-const minute = 60_000;
-const day = 24 * 60 * minute;
-const firstRetry = 30 * minute;
-const laterRetry = 4 * 60 * minute;
+const day = 86_400_000;
 
 function version(value: unknown): value is string {
   return typeof value === 'string' && /^\d{1,10}(?:\.\d{1,10}){2,3}$/.test(value);
@@ -35,16 +37,21 @@ function noticeKey(report: UpdateReport | null) {
 
 export function readUpdates(raw: string | null, info: UpdateInfo): UpdatePreferences {
   const prefs: UpdatePreferences = {
-    installed: info.installed, channel: info.channel, automatic: false, lastCheck: 0, retryAt: 0,
+    ...info, automatic: false, lastCheck: 0, lastAttempt: 0, failed: false,
     report: null, dismissed: null, seenNotes: null,
   };
   if (!raw) return prefs;
   try {
     const saved = JSON.parse(raw);
-    prefs.automatic = saved?.automatic === true;
     if (version(saved?.seenNotes)) prefs.seenNotes = saved.seenNotes;
-    if (saved?.installed !== info.installed || saved.channel !== info.channel) return prefs;
-    prefs.retryAt = timestamp(saved.retryAt);
+    if (info.channel === 'apple' || saved?.channel !== info.channel) return prefs;
+    prefs.automatic = saved.automatic === true;
+    // Never check twice on the same day just because the app was upgraded.
+    // Older copies recorded a retry deadline at least 30 minutes after failure.
+    const legacyFailure = timestamp(saved.retryAt);
+    prefs.lastAttempt = Math.max(timestamp(saved.lastAttempt), timestamp(saved.lastCheck), legacyFailure - 30 * 60_000);
+    if (saved.installed !== info.installed) return prefs;
+    prefs.failed = saved.failed === true || !!legacyFailure;
     const report = cleanReport(info, saved.report);
     const lastCheck = timestamp(saved.lastCheck);
     if (report && lastCheck) {
@@ -56,19 +63,14 @@ export function readUpdates(raw: string | null, info: UpdateInfo): UpdatePrefere
   return prefs;
 }
 
-// Milliseconds until the next automatic check. A clock correction must not stall checks indefinitely.
 export function nextCheckDelay(prefs: UpdatePreferences, now = Date.now()): number | null {
-  if (!prefs.automatic) return null;
-  if (prefs.retryAt) {
-    const remaining = prefs.retryAt - now;
-    return remaining > laterRetry ? 0 : Math.max(0, remaining);
-  }
-  if (!prefs.lastCheck || now < prefs.lastCheck) return 0;
-  return Math.max(0, day - (now - prefs.lastCheck));
+  if (!prefs.automatic || prefs.channel === 'apple') return null;
+  if (!prefs.lastAttempt) return 0;
+  return Math.max(0, day - Math.max(0, now - prefs.lastAttempt));
 }
 
 export function checkFailed(prefs: UpdatePreferences, now = Date.now()): UpdatePreferences {
-  return { ...prefs, retryAt: now + (prefs.retryAt ? laterRetry : firstRetry) };
+  return { ...prefs, lastAttempt: now, failed: true };
 }
 
 export function checkSucceeded(prefs: UpdatePreferences, result: UpdateReport, now = Date.now()): UpdatePreferences {
@@ -76,7 +78,7 @@ export function checkSucceeded(prefs: UpdatePreferences, result: UpdateReport, n
   if (!report) return checkFailed(prefs, now);
   // The Store reports availability without a version. A dismissal covers only that check.
   const dismissed = report.version === prefs.dismissed ? prefs.dismissed : null;
-  return { ...prefs, lastCheck: now, retryAt: 0, report, dismissed };
+  return { ...prefs, lastCheck: now, lastAttempt: now, failed: false, report, dismissed };
 }
 
 export function hasUpdateNotice(prefs: UpdatePreferences) {

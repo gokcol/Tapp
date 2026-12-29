@@ -1,3 +1,4 @@
+use super::distribution::REPOSITORY;
 use semver::Version;
 use serde::Deserialize;
 use std::{
@@ -6,7 +7,6 @@ use std::{
 };
 
 const API: &str = "https://api.github.com/repos/gokcol/Tapp/releases?per_page=10";
-const RELEASES: &str = "https://github.com/gokcol/Tapp/releases";
 const MAX_RESPONSE: usize = 1024 * 1024;
 const OFFLINE: &str = "Could not reach GitHub. Check your connection and try again.";
 
@@ -26,17 +26,30 @@ struct Asset {
     size: u64,
 }
 
-fn stable(text: &str) -> Option<Version> {
-    let v = Version::parse(text).ok()?;
-    (v.pre.is_empty() && v.build.is_empty()).then_some(v)
+// Public tags use vX.Y.Z. Accept a fourth numeric build component if one
+// is ever published. Metadata, pre-release identifiers and URLs are invalid.
+fn stable(text: &str) -> Option<(Version, u32)> {
+    if text
+        .split('.')
+        .any(|n| n.is_empty() || n.len() > 10 || !n.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    if let Ok(version) = Version::parse(text) {
+        return Some((version, 0));
+    }
+    let (base, build) = text.rsplit_once('.')?;
+    if build.len() > 1 && build.starts_with('0') {
+        return None;
+    }
+    Some((Version::parse(base).ok()?, build.parse().ok()?))
 }
 
 pub(super) fn page(version: Option<&str>) -> Result<String, String> {
     match version {
-        None => Ok(RELEASES.into()),
-        Some(s) => stable(s)
-            .map(|v| format!("{RELEASES}/tag/v{v}"))
-            .ok_or_else(|| "Check for updates again to refresh the release link.".into()),
+        None => Ok(format!("{REPOSITORY}/releases")),
+        Some(s) if stable(s).is_some() => Ok(format!("{REPOSITORY}/releases/tag/v{s}")),
+        Some(_) => Err("Check for updates again to refresh the release link.".into()),
     }
 }
 
@@ -52,18 +65,23 @@ fn suffixes(os: &str, arch: &str) -> &'static [&'static str] {
     }
 }
 
-fn latest(bytes: &[u8], suffixes: &[&str]) -> Result<Version, String> {
+fn latest(bytes: &[u8], suffixes: &[&str], installed: &str) -> Result<Option<String>, String> {
+    let current = stable(installed).ok_or("Could not read the installed version.")?;
     let list: Vec<Release> = serde_json::from_slice(bytes)
         .map_err(|_| "Could not read GitHub’s release information. Try again later.")?;
-    list.into_iter()
+    let mut newer = false;
+    let candidate = list
+        .iter()
         .filter(|r| {
             !r.draft && !r.prerelease && r.published_at.as_ref().is_some_and(|s| !s.is_empty())
         })
         .filter_map(|r| {
-            let v = stable(r.tag_name.strip_prefix('v')?)?;
+            let tag = r.tag_name.strip_prefix('v')?;
+            let version = stable(tag)?;
+            newer |= version > current;
             let compatible = suffixes.iter().any(|suffix| {
-                let name = format!("Tapp-Find-{v}-{suffix}");
-                let url = format!("{RELEASES}/download/v{v}/{name}");
+                let name = format!("Tapp-Find-{tag}-{suffix}");
+                let url = format!("{REPOSITORY}/releases/download/v{tag}/{name}");
                 r.assets.iter().any(|a| {
                     a.state == "uploaded"
                         && a.size > 0
@@ -71,10 +89,16 @@ fn latest(bytes: &[u8], suffixes: &[&str]) -> Result<Version, String> {
                         && a.browser_download_url == url
                 })
             });
-            compatible.then_some(v)
+            compatible.then_some((version, tag))
         })
-        .max()
-        .ok_or_else(|| "No published download for this platform was found on GitHub.".into())
+        .max();
+    match candidate {
+        Some((v, tag)) if v > current => Ok(Some(tag.to_owned())),
+        // A release may still be uploading. An older download alone can't
+        // establish that this installation is current.
+        Some(_) if !newer => Ok(None),
+        _ => Err("No published download for this platform was found on GitHub.".into()),
+    }
 }
 
 async fn fetch() -> Result<Vec<u8>, String> {
@@ -108,15 +132,15 @@ async fn fetch() -> Result<Vec<u8>, String> {
 }
 
 pub(super) async fn check(installed: &str) -> Result<Option<String>, String> {
-    let current = stable(installed).ok_or("Could not read the installed version.")?;
-    let candidate = latest(&fetch().await?, suffixes(OS, ARCH))?;
-    Ok((candidate > current).then(|| candidate.to_string()))
+    latest(&fetch().await?, suffixes(OS, ARCH), installed)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    const RELEASES: &str = "https://github.com/gokcol/Tapp/releases";
 
     fn fixture(v: &str, suffix: &str) -> serde_json::Value {
         let name = format!("Tapp-Find-{v}-{suffix}");
@@ -161,17 +185,44 @@ mod tests {
             ];
             let bytes = serde_json::to_vec(&list).unwrap();
             assert_eq!(
-                latest(&bytes, suffixes(os, arch)).unwrap(),
-                Version::new(2, 10, 0)
+                latest(&bytes, suffixes(os, arch), "2.9.9")
+                    .unwrap()
+                    .as_deref(),
+                Some("2.10.0")
             );
-            assert!(latest(&bytes, suffixes("macos", "x86_64")).is_err());
+            assert!(latest(&bytes, suffixes("macos", "x86_64"), "2.9.9").is_err());
         }
+    }
+
+    #[test]
+    fn numeric_builds_and_incomplete_releases_are_distinct_from_current() {
+        let suffix = "macos-arm64.zip";
+        let feed = |releases| serde_json::to_vec(&releases).unwrap();
+        let builds = feed(vec![
+            fixture("2.2.2.12", suffix),
+            fixture("2.2.2.9", suffix),
+        ]);
+        assert_eq!(
+            latest(&builds, &[suffix], "2.2.2.9").unwrap().as_deref(),
+            Some("2.2.2.12")
+        );
+        assert_eq!(latest(&builds, &[suffix], "2.2.2.12").unwrap(), None);
+        assert_eq!(latest(&builds, &[suffix], "2.3.0").unwrap(), None);
+        let uploading = feed(vec![
+            fixture("2.2.2", suffix),
+            fixture("2.2.3", "windows-x64-setup.exe"),
+        ]);
+        assert!(latest(&uploading, &[suffix], "2.2.2").is_err());
+        assert_eq!(
+            page(Some("2.2.2.12")).unwrap(),
+            format!("{RELEASES}/tag/v2.2.2.12")
+        );
     }
 
     #[test]
     fn missing_data_is_not_a_successful_check_and_urls_are_fixed() {
         for bytes in ["[]", "null", "[{}]", "{"] {
-            assert!(latest(bytes.as_bytes(), suffixes(OS, ARCH)).is_err());
+            assert!(latest(bytes.as_bytes(), suffixes(OS, ARCH), "2.2.2").is_err());
         }
         for text in [
             "https://example.com",
@@ -180,6 +231,10 @@ mod tests {
             "v1.2.3",
             "1.2",
             "1.0.0-beta",
+            "1.2.3.4.5",
+            "1.2.3.04",
+            "1.2.3.+4",
+            "1.2.3.4?test",
         ] {
             assert!(page(Some(text)).is_err());
         }
@@ -202,7 +257,9 @@ mod tests {
         ] {
             println!(
                 "{os} {arch} {}",
-                latest(&bytes, suffixes(os, arch)).unwrap()
+                latest(&bytes, suffixes(os, arch), "0.0.0")
+                    .unwrap()
+                    .unwrap()
             );
         }
     }

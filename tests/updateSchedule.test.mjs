@@ -32,24 +32,24 @@ test('the 24-hour interval survives restarts, sleep and system clock changes', (
   assert.equal(nextCheckDelay(checked, now + 24 * hour - 1), 1);
   assert.equal(nextCheckDelay(checked, now + 24 * hour), 0);
   assert.equal(nextCheckDelay(checked, now + 48 * hour), 0);
-  assert.equal(nextCheckDelay(checked, now - 1), 0);
+  assert.equal(nextCheckDelay(checked, now - 1), 24 * hour);
   assert.equal(hasUpdateNotice(checked), false);
 });
 
-test('failure backs off for 30 minutes and then four hours without losing a previous result', () => {
+test('all attempts including failures use a full day without losing a previous result', () => {
   const offline = restart(checkFailed(enabled, now));
   assert.equal(offline.lastCheck, 0);
-  assert.equal(nextCheckDelay(offline, now), hour / 2);
-  assert.equal(nextCheckDelay(offline, now + hour / 2), 0);
+  assert.equal(nextCheckDelay(offline, now), 24 * hour);
+  assert.equal(nextCheckDelay(offline, now + 24 * hour - 1), 1);
   const retry = restart(checkFailed(offline, now + hour / 2));
-  assert.equal(nextCheckDelay(retry, now + hour / 2), 4 * hour);
-  assert.equal(nextCheckDelay(retry, now - 24 * hour), 0);
+  assert.equal(nextCheckDelay(retry, now + hour / 2), 24 * hour);
+  assert.equal(nextCheckDelay(retry, now - 24 * hour), 24 * hour);
   const success = checkSucceeded(retry, available, now + 5 * hour);
-  assert.equal(success.retryAt, 0);
+  assert.equal(success.failed, false);
   const failed = restart(checkFailed(success, now + 30 * hour));
   assert.equal(failed.lastCheck, success.lastCheck);
   assert.deepEqual(failed.report, available);
-  assert.equal(nextCheckDelay(failed, now + 30 * hour), hour / 2);
+  assert.equal(nextCheckDelay(failed, now + 30 * hour), 24 * hour);
   assert.equal(nextCheckDelay({ ...failed, automatic: false }, now), null);
 });
 
@@ -71,15 +71,23 @@ test('a Store notice is dismissed until a fresh positive result arrives', () => 
   assert.equal(hasUpdateNotice(checkSucceeded(dismissed, positive, now + 24 * hour)), true);
 });
 
-test('a new version or channel invalidates the cache and preserves opt-in and the last notes read', () => {
+test('upgrades preserve daily throttling, changed channels clear opt-in and Apple never checks', () => {
   const prefs = { ...enabled, seenNotes: github.installed };
   const cached = checkFailed(dismissUpdate(checkSucceeded(prefs, available, now)), now + hour);
-  for (const info of [store, { ...github, installed: '2.2.2' }]) {
-    const restored = restart(cached, info);
-    assert.deepEqual(restored, { ...prefs, ...info });
-    assert.equal(nextCheckDelay(restored, now), 0);
-    assert.equal(hasUpdateNotice(restored), false);
+  const restored = restart(cached, { ...github, installed: '2.2.2' });
+  assert.equal(nextCheckDelay(restored, now + hour), 24 * hour);
+  assert.equal(restored.report, null);
+  assert.equal(hasUpdateNotice(restored), false);
+  for (const channel of ['store', 'apple']) {
+    const other = restart(cached, { ...github, channel });
+    assert.equal(other.automatic, false);
+    assert.equal(nextCheckDelay(other, now), null);
   }
+  assert.equal(nextCheckDelay({ ...enabled, channel:'apple' }, now), null);
+  const legacy = restart({ ...enabled, retryAt:now + hour / 2 });
+  assert.equal(nextCheckDelay(legacy, now), 24 * hour);
+  const upgraded = restart({ ...enabled, retryAt:now + hour / 2 }, { ...github, installed: '2.2.2' });
+  assert.equal(nextCheckDelay(upgraded, now), 24 * hour);
 });
 
 test('only valid release metadata is cached and unchecked strings are discarded', () => {
@@ -89,7 +97,7 @@ test('only valid release metadata is cached and unchecked strings are discarded'
   assert.deepEqual(restart({ ...prefs, report: result, seenNotes: result.url }), prefs);
   for (const report of [null, { ...available, channel: 'store' }, { ...available, installed: '2.1.0' },
     { ...available, version: null }, { ...available, version: result.url }, { ...available, available: 'yes' }]) {
-    assert.deepEqual(restart({ ...prefs, report }), enabled);
+    assert.deepEqual(restart({ ...prefs, report }), { ...enabled, lastAttempt:now });
   }
-  assert.deepEqual(restart({ ...prefs, lastCheck: -1, retryAt: '1' }), enabled);
+  assert.deepEqual(restart({ ...prefs, lastCheck: -1, lastAttempt: -1, retryAt: '1' }), enabled);
 });

@@ -40,11 +40,13 @@ Custom filters (including rules and their options), saved searches (including qu
 
 ## App updates
 
-**What’s New** displays release notes bundled with Tapp Find and works offline. **Check for Updates** makes a network request. Automatic app checks are off by default. You can enable or disable **Automatically check for updates** in the **Updates** section. When enabled, Tapp Find checks daily while open and retries failed checks later. The separate **Update automatically** setting in **Index & OCR** refreshes your local file index.
+**Help & tutorials**, **About Tapp Find** and **What’s New** work offline. **Check for Updates…** makes a network request. Automatic app checks are off by default. Enable **Automatically check for updates** in **Updates** to allow a check at most once every 24 hours while the app is open. A failed attempt also starts the 24-hour wait. You can retry manually. **Update automatically** in **Index & OCR** refreshes your local file index separately.
 
 Standalone copies request public release information from GitHub. GitHub receives ordinary connection details such as your IP address and the app’s user agent. Tapp Find checks compatibility on your device. Microsoft Store installations use Microsoft Store services with the app’s package identity. The app does not send searches, file names, paths, results or document contents with update checks.
 
-Tapp Find stores the update preference, check times, the last result and release notice preferences on your device. Choosing a release link opens GitHub in your browser or the app listing in Microsoft Store. Tapp Find does not automatically download or install app updates. Microsoft Store may update apps according to its own settings.
+Tapp Find stores your preference, check times, the last result, which release notes you’ve seen and dismissed notices on your device. It never automatically downloads or installs app updates. A Mac App Store build leaves all update checks to Apple. Store updates follow your operating system’s settings.
+
+Selecting a release, star or review link opens the project on GitHub or the app’s own Store page. Tapp Find does not track these clicks or submit feedback for you. Support and privacy links open the project’s GitHub pages. **Copy version** puts only the product name and version on your clipboard.
 
 ## Accounts and data collection
 

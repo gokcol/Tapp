@@ -1,7 +1,10 @@
 [package]
 name = "myfind"
-version = "2.2.2"
+version = "2.2.3"
 edition = "2021"
+[features]
+# Apple-distributed builds must never use independent update checks.
+mac-app-store = []
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 [dependencies]

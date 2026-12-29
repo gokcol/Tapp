@@ -1,4 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#[cfg(target_os = "macos")]
+mod app_menu;
 mod document;
 mod locations;
 mod matcher;
@@ -216,12 +218,16 @@ async fn export_csv(path: String, rows: Vec<search::FileEntry>) -> Result<(), St
 fn main() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
-    let builder = builder.menu(updates::menu).on_menu_event(|app, event| {
+    let builder = builder.menu(app_menu::menu).on_menu_event(|app, event| {
         let action = event.id().as_ref();
-        if matches!(action, "check-updates" | "whats-new") {
+        if matches!(
+            action,
+            "about" | "help" | "whats-new" | "check-updates" | "settings"
+        ) {
             if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
+                if window.is_minimized().unwrap_or(false) {
+                    let _ = window.unminimize();
+                }
                 let _ = window.emit("app-updates", action);
             }
         }
@@ -236,6 +242,7 @@ fn main() {
             updates::update_info,
             updates::check_for_updates,
             updates::open_update_page,
+            updates::open_app_link,
             locations::search_locations,
             search,
             discover,

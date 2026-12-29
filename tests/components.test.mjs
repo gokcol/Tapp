@@ -73,7 +73,7 @@ async function unmount() {
   container.remove();
 }
 beforeEach(async () => {
-  updateInfo = { channel: 'github', installed };
+  updateInfo = { channel: 'github', installed, listing: true, platform: 'linux' };
   updateResponse = () => ({ ...updateInfo, available: false, version: null });
   indexState = nextExcerpts = nextReport = indexRequest = undefined;
   localStorage.clear();
@@ -2560,56 +2560,159 @@ test('opt-in live statistics stop sampling as soon as the search ends', async t 
   assert.equal(samples(), 2);
 });
 
-const openUpdates = () => click(button('App updates and What’s New'));
+const infoButton = () => button('Help and app information');
+async function chooseInfo(title) {
+  await click(infoButton());
+  await click(button(title, container.querySelector('.info-menu')));
+}
+const openUpdates = () => chooseInfo('Check for Updates…');
 const savedUpdates = () => JSON.parse(localStorage.getItem('tapp-app-updates'));
 const updateChecks = () => calls.filter(call => call.command === 'check_for_updates');
+const links = () => calls.filter(c => c.command === 'open_app_link' || c.command === 'open_update_page');
 const autoCheckbox = () => container.querySelector('.update-auto input');
 const settleTimer = () => act(async () => new Promise(resolve => window.setTimeout(resolve, 15)));
+const closeInfo = () => click(button('Close', container.querySelector('dialog .dialog-actions')));
+async function switchEdition(channel, platform, listing = true) {
+  await unmount();
+  updateInfo = { channel, platform, installed, listing };
+  await mount();
+}
 
-test('the installed release leads offline notes, then the toolbar remembers the visit', async () => {
-  const { releases } = loadComponents(fileURLToPath(new URL('../src/components/UpdatesDialog.tsx', import.meta.url)), {});
+test('About, What’s New and Help are offline and copy only the release identity', async () => {
+  const { releases } = loadComponents(fileURLToPath(new URL('../src/components/appGuides.ts', import.meta.url)), {});
   assert.equal(releases[0].version, installed);
   await change(queryInput(), 'private query');
-  await openUpdates();
-  assert.ok(container.querySelector('.release-notes'));
+  await click(infoButton());
+  assert.deepEqual([...container.querySelectorAll('.info-menu [role=menuitem]')].map(b => b.textContent.replace('F1', '')),
+    ['Help & tutorials', 'What’s New', 'Check for Updates…', 'About Tapp Find']);
+  await click(button('About Tapp Find'));
+  const card = container.querySelector('dialog');
+  assert.match(card.textContent, /File search/);
+  assert.doesNotMatch(card.textContent, /Build|Rate on/);
+  assert.equal(card.querySelectorAll('.info-action').length, 3);
+  await click(button('Copy version'));
+  assert.deepEqual(calls.at(-1), { command: 'copy', text: 'Tapp Find ' + installed });
+  assert.equal(card.querySelector('[role=status]').textContent, 'Copied');
+  await click(button('What’s New'));
+  assert.equal(container.querySelectorAll('dialog').length, 1);
+  assert.deepEqual([...container.querySelectorAll('.current-release h4')].map(h => h.textContent), ['New','Improved','Fixed']);
+  assert.equal(container.querySelectorAll('.release-notes details:not([open])').length, releases.length - 1);
+  assert.match(container.querySelector('.release-notes').textContent, /Optional daily checks/);
   assert.equal(savedUpdates().seenNotes, installed);
+  await closeInfo();
+  await press(queryInput(), 'F1');
+  assert.ok(container.querySelector('dialog.info-help'));
+  assert.ok(container.querySelectorAll('.info-help details').length > 4);
+  await closeInfo();
+  assert.equal(queryInput().value, 'private query');
   assert.equal(updateChecks().length, 0);
-  await click(button('Done'));
+  assert.deepEqual(links(), []);
+  assert.doesNotMatch(JSON.stringify(savedUpdates()), /private query/);
   await openUpdates();
   assert.equal(autoCheckbox().checked, false);
-  await click(button('Check for Updates'));
   assert.match(container.querySelector('dialog').textContent, /up to date/);
   assert.deepEqual(updateChecks(), [{ command: 'check_for_updates', args: undefined }]);
   assert.equal(savedUpdates().automatic, false);
-  assert.doesNotMatch(JSON.stringify(savedUpdates()), /private query/);
-  await click(button('Done'));
+  await closeInfo();
   assert.equal(queryInput().value, 'private query');
 });
 
-test('automatic checks opt in, notice and dismissal survive restart, and opening uses only the version', async () => {
+test('Escape from Help or About preserves a running search, its rules and its selection', async () => {
+  const phrase = 'PDFs modified last month "file"';
+  await change(queryInput(), phrase);
+  await press(queryInput(), 'Enter');
+  await act(async () => batch([makeRow(1), makeRow(2)]));
+  const filter = container.querySelector('[aria-label="Filter results"]');
+  await change(filter, '002');
+  await click(container.querySelector('.row'));
+  const rules = () => [...container.querySelectorAll('.rule-chip')].map(chip => chip.textContent);
+  const before = rules();
+  assert.equal(before.length, 3);
+  for (const title of ['Help & tutorials', 'About Tapp Find']) {
+    if (title === 'Help & tutorials') await press(queryInput(), 'F1');
+    else await chooseInfo(title);
+    const dialog = container.querySelector('dialog[open]');
+    assert.equal(dialog.querySelector('h2').textContent, title);
+    await press(dialog, 'Escape');
+    await nativeCancel(dialog);
+    assert.equal(queryInput().value, phrase);
+    assert.deepEqual(rules(), before);
+    assert.equal(filter.value, '002');
+    assert.equal(container.querySelector('.row.selected').title, makeRow(2).path);
+    assert.equal(calls.some(c => c.command === 'cancel'), false);
+    assert.equal(searches().length, 1);
+  }
+  await act(async () => finish(2));
+});
+
+test('feedback and support open only on explicit activation and use fixed action names', async () => {
+  for (const [edition, platform, feedback] of [
+    ['github','macos','Star on GitHub'], ['store','windows','Rate on Microsoft Store'],
+    ['apple','macos','Rate on the Mac App Store'],
+  ]) {
+    await switchEdition(edition, platform);
+    calls.length = 0;
+    await chooseInfo('About Tapp Find');
+    assert.deepEqual(links(), []);
+    for (const [label, target] of [[feedback, 'feedback'], ['Support','support'], ['Privacy','privacy']]) {
+      await click(button(label));
+      assert.deepEqual(calls.at(-1), { command:'open_app_link', args:{target} });
+    }
+    await click(button('What’s New'));
+    assert.equal(container.querySelectorAll('.release-notes .info-action').length, 1);
+    await click(button(feedback));
+    assert.equal(links().length, 4);
+    assert.equal(updateChecks().length, 0);
+    await closeInfo();
+  }
+});
+
+test('Apple builds never check independently and hide unpublished destinations', async () => {
+  localStorage.setItem('tapp-app-updates', JSON.stringify({ ...updateInfo, automatic: true }));
+  for (const listing of [false,true]) {
+    await switchEdition('apple','macos',listing);
+    await settleTimer();
+    await chooseInfo('About Tapp Find');
+    const card = container.querySelector('dialog');
+    assert.doesNotMatch(card.textContent, /GitHub|Microsoft Store|Check for Updates|automatic/i);
+    assert.equal(card.querySelectorAll('.info-action').length, listing ? 3 : 1);
+    if (listing) {
+      await click(button('Open Mac App Store'));
+      assert.deepEqual(calls.at(-1), {command:'open_update_page',args:{version:null}});
+    } else assert.deepEqual(links(), []);
+    await click(button('What’s New'));
+    assert.doesNotMatch(container.querySelector('.release-notes').textContent, /Optional daily checks/);
+    assert.equal(updateChecks().length, 0);
+    await closeInfo();
+  }
+});
+
+test('opt-in, available notice and dismissal survive restarts and only the version is passed back', async () => {
   updateResponse = () => ({ ...updateInfo, available: true, version: '3.2.1', url: 'https://example.com' });
   await openUpdates();
-  await click(button('Updates'));
   await click(autoCheckbox());
   await settleTimer();
   assert.equal(updateChecks().length, 1);
   assert.equal(savedUpdates().automatic, true);
   assert.match(container.querySelector('dialog').textContent, /3.2.1 is available/);
   assert.doesNotMatch(JSON.stringify(savedUpdates()), /example.com/);
-  await click(button('Done'));
+  await closeInfo();
   await unmount();
   await mount();
   await settleTimer();
   assert.equal(updateChecks().length, 1);
-  assert.equal(container.querySelector('.app-updates').title, 'Update available');
+  assert.equal(infoButton().title, 'Update available');
+  assert.ok(infoButton().querySelector('.update-dot'));
+  await chooseInfo('Dismiss update notice');
+  assert.notEqual(infoButton().title, 'Update available');
+  assert.equal(infoButton().querySelector('.update-dot'), null);
+  assert.equal(updateChecks().length, 1);
   await openUpdates();
-  await click(button('Dismiss this version'));
-  assert.equal(container.querySelector('.update-caption'), null);
   await click(button('View release on GitHub'));
   assert.deepEqual(calls.at(-1), { command: 'open_update_page', args: { version: '3.2.1' } });
   await unmount();
   await mount();
-  assert.equal(container.querySelector('.update-caption'), null);
+  assert.notEqual(infoButton().title, 'Update available');
   await openUpdates();
   await click(autoCheckbox());
   assert.equal(savedUpdates().automatic, false);
@@ -2619,53 +2722,75 @@ test('closing or disabling during a check does not restart the request or re-ena
   const request = Promise.withResolvers();
   updateResponse = () => request.promise;
   await openUpdates();
-  await click(button('Updates'));
   await click(autoCheckbox());
-  await settleTimer();
-  assert.equal(button('Check for Updates').disabled, true);
-  await click(button('Close'));
+  assert.ok(savedUpdates().lastAttempt > 0);
+  assert.equal(button('Check again').disabled, true);
+  await closeInfo();
   await openUpdates();
-  assert.equal(button('Check for Updates').disabled, true);
+  assert.equal(button('Check again').disabled, true);
   await click(autoCheckbox());
-  await click(button('Done'));
+  await closeInfo();
   await act(async () => request.resolve({ ...updateInfo, available: true, version: '3.0.1' }));
   assert.equal(savedUpdates().automatic, false);
-  assert.equal(container.querySelector('.update-caption'), null);
+  assert.notEqual(infoButton().title, 'Update available');
   assert.equal(updateChecks().length, 1);
 });
 
-test('failed checks keep the Store path and can be retried immediately', async () => {
+test('automatic failures stay quiet, preserve focus and throttle across restarts, manual retry works', async () => {
   await unmount();
-  updateInfo = { channel: 'store', installed };
+  updateInfo = { channel:'store', platform:'windows', installed, listing:true };
+  localStorage.setItem('tapp-app-updates', JSON.stringify({ ...updateInfo, automatic: true }));
+  updateResponse = () => { throw Error('The update check timed out.'); };
   await mount();
-  updateResponse = () => { throw Error('Offline'); };
-  await openUpdates();
-  await click(button('Updates'));
-  await click(button('Check for Updates'));
-  assert.match(container.querySelector('dialog').textContent, /Offline/);
-  assert.doesNotMatch(container.querySelector('dialog').textContent, /GitHub|up to date/);
+  queryInput().focus();
+  await settleTimer();
+  assert.equal(container.querySelector('dialog'), null);
+  assert.equal(document.activeElement, queryInput());
+  assert.equal(savedUpdates().failed, true);
   assert.equal(savedUpdates().lastCheck, 0);
+  await unmount();
+  await mount();
+  await settleTimer();
+  assert.equal(updateChecks().length, 1);
+  await openUpdates();
+  assert.match(container.querySelector('dialog').textContent, /timed out/);
+  assert.doesNotMatch(container.querySelector('dialog').textContent, /GitHub|up to date/);
   updateResponse = () => ({ ...updateInfo, available: true, version: null });
-  await click(button('Check for Updates'));
+  await click(button('Retry'));
   assert.match(container.querySelector('dialog').textContent, /An update is available/);
-  assert.equal(savedUpdates().retryAt, 0);
+  assert.equal(savedUpdates().failed, false);
   await click(button('Open Microsoft Store'));
   assert.deepEqual(calls.at(-1), { command: 'open_update_page', args: { version: null } });
 });
 
-test('native Mac menu opens offline notes or checks once and leaves other dialogs alone', async () => {
-  await unmount();
+test('a malformed check cannot present a stale success as current', async () => {
+  await openUpdates();
+  assert.match(container.querySelector('dialog').textContent, /up to date/);
+  updateResponse = () => ({ ...updateInfo, available: true, version: 'https://example.com' });
+  await click(button('Check again'));
+  assert.match(container.querySelector('dialog').textContent, /Couldn’t check/);
+  assert.doesNotMatch(container.querySelector('dialog').textContent, /up to date|example.com/);
+  await click(button('View GitHub releases'));
+  assert.deepEqual(calls.at(-1), { command: 'open_update_page', args: { version: null } });
+});
+
+test('native Mac menu replaces information pages, preserves settings drafts and checks once', async () => {
   Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true });
+  const command = payload => act(async () => updateMenu({ payload }));
   try {
-    await mount();
-    await click(button('Appearance settings'));
-    await act(async () => updateMenu({ payload: 'check-updates' }));
+    await switchEdition('github', 'macos');
+    await command('settings');
+    await command('check-updates');
+    await command('about');
     assert.ok(container.querySelector('.appearance-dialog'));
     await click(button('Cancel'));
-    await act(async () => updateMenu({ payload: 'whats-new' }));
-    assert.ok(container.querySelector('.release-notes'));
+    for (const page of ['help','about','whats-new']) {
+      await command(page);
+      assert.ok(container.querySelector('.info-' + page));
+      assert.equal(container.querySelectorAll('dialog').length, 1);
+    }
     assert.equal(updateChecks().length, 0);
-    await act(async () => updateMenu({ payload: 'check-updates' }));
+    await command('check-updates');
     assert.equal(updateChecks().length, 1);
     assert.match(container.querySelector('dialog').textContent, /up to date/);
   } finally {
@@ -2681,8 +2806,8 @@ test('a temporary installation detection error requires identification before a 
   assert.match(container.querySelector('dialog').textContent, /Identity unavailable/);
   assert.equal(updateChecks().length, 0);
   assert.equal(autoCheckbox().disabled, true);
-  updateInfo = { channel: 'store', installed };
-  await click(button('Check for Updates'));
+  updateInfo = { channel: 'store', installed, listing: true, platform: 'windows' };
+  await click(button('Retry'));
   assert.equal(updateChecks().length, 1);
   assert.equal(savedUpdates().channel, 'store');
   assert.match(container.querySelector('dialog').textContent, /up to date/);

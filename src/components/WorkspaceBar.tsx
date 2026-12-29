@@ -1,10 +1,11 @@
 import React from 'react';
-import { ArrowUpCircle, Info, Bookmark, BookmarkPlus, ChevronDown, ChevronLeft, ChevronRight, History, SquarePen, Settings, Trash2 } from 'lucide-react';
+import { ArrowUpCircle, BookOpen, CircleHelp, Info, RefreshCw, Sparkles, X, Bookmark, BookmarkPlus, ChevronDown, ChevronLeft, ChevronRight, History, SquarePen, Settings, Trash2 } from 'lucide-react';
 import appIcon from '../../src-tauri/icons/128x128.png';
 import { SidebarGroup, type FolderControls } from './FolderLocations';
 import { FolderChips, LocationPicker } from './LocationPicker';
 import { CustomFilters } from './CustomFilters';
 import { usePopup } from './usePopup';
+import type { UpdatePage, useAppUpdates } from './useAppUpdates';
 import { isBound, searchScopes, type CustomFilter, type FilterRule } from '../filterRules';
 import { folderName } from '../locations.mjs';
 import { summary } from './RuleEditor';
@@ -92,7 +93,7 @@ function RecentSearches({ navigation, close }: { navigation: HistoryControls; cl
 }
 
 type Props = {
-  updates: { available: boolean; unread: boolean; open: () => void };
+  updates: ReturnType<typeof useAppUpdates>;
   sidebar: boolean;
   controls: FolderControls;
   library: Library;
@@ -127,17 +128,40 @@ export function WorkspaceBar({ updates, sidebar, controls, library, navigation, 
           {!!navigation.recent.length && <RecentSearches navigation={navigation} close={close} />}
         </div>}
       </div>
-      <button className="icon-only app-updates" aria-label="App updates and What’s New"
-        aria-description={updates.available ? 'Update available' : updates.unread ? 'New release notes' : undefined}
-        title={updates.available ? 'Update available' : 'App updates and What’s New'}
-        aria-haspopup="dialog" onClick={updates.open}>
-        {updates.available ? <><ArrowUpCircle /><span className="update-caption">Update available</span></> : <Info />}
-        {(updates.available || updates.unread) && <span className="update-dot" aria-hidden="true" />}
-      </button>
+      <InformationMenu updates={updates} />
       <button className="icon-only appearance-settings" onClick={onAppearance} aria-label="Appearance settings"
         aria-haspopup="dialog" aria-keyshortcuts={mac ? 'Meta+,' : 'Control+,'}
         title={mac ? 'Appearance settings (Cmd+,)' : 'Appearance settings (Ctrl+,)'}><Settings /></button>
     </div>
     {!sidebar && <FolderChips controls={controls} />}
   </>;
+}
+
+function InformationMenu({ updates }: Pick<Props, 'updates'>) {
+  const { wrapper, open, close, toggle, panel } = usePopup();
+  const { available, unread, updateTitle } = updates;
+  function choose(page: UpdatePage) {
+    close();
+    updates.open(page);
+  }
+  return <div className="info-picker" ref={wrapper}>
+    <button className="icon-only app-updates" aria-label="Help and app information"
+      aria-description={available ? 'Update available' : unread ? 'New release notes' : undefined}
+      title={available ? 'Update available' : 'Help and app information'} aria-haspopup="menu" {...toggle}>
+      {available ? <ArrowUpCircle /> : <CircleHelp />}
+      {available && <span className="update-dot" aria-hidden="true" />}
+    </button>
+    {open && <div className="info-menu" role="menu" aria-label="Help and app information" {...panel}>
+      <button role="menuitem" onClick={() => choose('help')}><BookOpen />Help &amp; tutorials<kbd aria-hidden="true">F1</kbd></button>
+      <button role="menuitem" onClick={() => choose('whats-new')}><Sparkles />What’s New
+        {unread && <span className="update-dot" aria-hidden="true" />}
+      </button>
+      {updateTitle && <button role="menuitem" onClick={() => choose('updates')}><RefreshCw />{updateTitle}</button>}
+      {available && <button role="menuitem" className="notice-dismiss" onClick={() => { close(); updates.dismiss(); }}>
+        <X />Dismiss update notice
+      </button>}
+      <hr />
+      <button role="menuitem" onClick={() => choose('about')}><Info />About Tapp Find</button>
+    </div>}
+  </div>;
 }

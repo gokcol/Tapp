@@ -16,8 +16,13 @@ const types = { html: 'text/html', js: 'text/javascript', css: 'text/css', png: 
 // Exercise the production frontend and real modal behavior, without Tauri or user files.
 function mockDesktop(installed) {
   localStorage.setItem('myfind-appearance', JSON.stringify({ text: 'extra' }));
-  const info = { installed, channel: 'github' };
+  const channel = new URL(location.href).searchParams.get('channel') || 'github';
+  const info = { installed, channel, listing: channel !== 'apple', platform: channel === 'store' ? 'windows' : 'macos' };
   window.updateChecks = 0;
+  window.externalActions = [];
+  Object.defineProperty(navigator, 'clipboard', {
+    value: { writeText: async text => { window.copiedVersion = text; } },
+  });
   const callbacks = [];
   let failedOnce = false;
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
@@ -28,6 +33,10 @@ function mockDesktop(installed) {
       switch (cmd) {
         case 'home': return '/sample';
         case 'update_info': return info;
+        case 'open_update_page':
+        case 'open_app_link':
+          window.externalActions.push({ cmd, args });
+          return;
         case 'check_for_updates':
           window.updateChecks++;
           return { ...info, available: false, version: null };
@@ -118,43 +127,78 @@ try {
 
   await query.waitFor();
   assert.equal(await page.locator('html').getAttribute('data-text'), 'extra');
-  const updates = button('App updates and What’s New');
-  await visibleControl(updates, 'App updates and What’s New');
-  for (const exit of ['Escape', 'Close', 'Done']) {
-    await updates.press('Enter');
-    await page.getByRole('dialog', { name: 'Tapp Find', exact: true }).waitFor();
-    assert.ok(await dialog.evaluate(el => el.matches(':modal') && el.contains(document.activeElement)));
-    for (const label of ['Close', 'Done', 'What’s New', 'Updates']) {
-      await visibleControl(button(label, dialog), label);
-    }
-    await button('What’s New', dialog).click();
-    assert.equal(await button('What’s New', dialog).getAttribute('aria-pressed'), 'true');
-    assert.ok((await dialog.innerText()).includes(version));
-    assert.equal(await page.evaluate(() => window.updateChecks), 0, 'Reading notes triggered an update check');
-    if (exit !== 'Escape') {
-      await button('Updates', dialog).click();
-      assert.equal(await button('Updates', dialog).getAttribute('aria-pressed'), 'true');
-      const automatic = dialog.getByRole('checkbox', { name: 'Automatically check for updates', exact: true });
-      assert.equal(await automatic.isChecked(), false);
-      const manual = button('Check for Updates', dialog);
-      await visibleControl(manual, 'Check for Updates');
-      assert.equal(await page.evaluate(() => window.updateChecks), 0);
-      if (exit === 'Done') {
-        await manual.click();
-        await dialog.getByText('Tapp Find is up to date').waitFor();
-        assert.equal(await page.evaluate(() => window.updateChecks), 1);
-        assert.equal(await automatic.isChecked(), false);
-      }
-    }
-    if (exit === 'Escape') await page.keyboard.press('Escape');
-    else {
-      await visibleControl(button(exit, dialog), exit);
-      await button(exit, dialog).click();
-    }
-    await dialog.waitFor({ state: 'detached' });
-    assert.ok(await focused(updates), 'App updates lost focus after ' + exit);
+  const info = button('Help and app information');
+  const menuChoice = name => page.getByRole('menuitem', { name, exact: true });
+  const closeIcon = dialog.locator('.dialog-close');
+  const closeFooter = dialog.getByText('Close', { exact: true });
+  const appMenu = async () => {
+    await info.press('Enter');
+    await page.getByRole('menu').waitFor();
+    assert.ok(await focused(menuChoice('Help & tutorials')));
+  };
+  async function infoPage(title) {
+    await page.getByRole('dialog', { name: title, exact: true }).waitFor();
+    assert.equal(await dialog.count(), 1, title + ' stacked dialogs');
+    assert.ok(await dialog.evaluate(el => el.matches(':modal') && el.contains(document.activeElement)), title + ' focus');
+    await visibleControl(closeIcon, title + ' close icon');
+    await visibleControl(closeFooter, title + ' Close');
+    assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth), title + ' horizontal clipping');
   }
-  console.log('PASS', engine, width + 'x' + height, 'App updates and offline notes');
+  async function dismissInfo(control) {
+    if (control) await control.click();
+    else await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+    assert.ok(await focused(info), 'Closing app information lost focus');
+  }
+  await visibleControl(info, 'Help and app information');
+  await appMenu();
+  await page.keyboard.press('ArrowDown');
+  assert.ok(await focused(menuChoice('What’s New')));
+  await page.keyboard.press('End');
+  assert.ok(await focused(menuChoice('About Tapp Find')));
+  await page.keyboard.press('Escape');
+  assert.ok(await focused(info));
+
+  // Check a short window at increased text size. Neither reading notes nor
+  // navigating between information pages may initiate a check or open a link.
+  for (const scheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForSelector('html[data-scheme="' + scheme + '"]');
+    await page.setViewportSize({ width, height: scheme === 'dark' ? 400 : height });
+    await appMenu();
+    await page.keyboard.press('End');
+    await page.keyboard.press('Enter');
+    await infoPage('About Tapp Find');
+    assert.ok((await dialog.innerText()).includes(version));
+    assert.doesNotMatch(await dialog.innerText(), /Build \d+/i);
+    await button('Copy version', dialog).press('Enter');
+    const copied = await page.evaluate(() => window.copiedVersion);
+    assert.ok(copied.includes('Tapp Find') && copied.includes(version));
+    assert.doesNotMatch(copied, /Build \d+/i);
+    await dialog.getByRole('button', { name: /^Star on GitHub/ }).waitFor();
+    await dialog.getByRole('button', { name: /^What’s New/ }).press('Enter');
+    await infoPage('What’s New');
+    assert.ok((await dialog.innerText()).includes(version));
+    const prior = dialog.locator('details').first();
+    assert.equal(await prior.evaluate(el => el.open), false);
+    await prior.locator('summary').press('Enter');
+    assert.ok(await prior.evaluate(el => el.open));
+    await visibleControl(closeFooter, 'Close after expanding release history');
+    await dismissInfo(scheme === 'light' ? undefined : closeFooter);
+  }
+  await page.setViewportSize({ width, height });
+  await page.emulateMedia({ colorScheme: 'light' });
+  assert.equal(await page.evaluate(() => window.updateChecks), 0);
+  assert.deepEqual(await page.evaluate(() => window.externalActions), []);
+  await appMenu();
+  await menuChoice('Check for Updates…').press('Enter');
+  await infoPage('Updates');
+  await dialog.getByText(/up to date/i).first().waitFor();
+  const automatic = dialog.getByRole('checkbox', { name: 'Automatically check for updates', exact: true });
+  assert.equal(await automatic.isChecked(), false);
+  assert.equal(await page.evaluate(() => window.updateChecks), 1);
+  await dismissInfo(closeIcon);
+  console.log('PASS', engine, 'Help menu, About, offline notes, updates, light/dark and short windows');
 
   await check('Appearance', 'Appearance settings', ['Cancel', 'Apply'], {
     edit: () => button('Dark', dialog).click(),
@@ -250,7 +294,24 @@ try {
 
   await query.press('Enter');
   const row = page.locator('.row').first();
+  await row.waitFor();
+  const resultFilter = page.getByLabel('Filter results', { exact: true });
+  await resultFilter.fill('Sample');
   await row.click();
+  for (const title of ['Help & tutorials', 'About Tapp Find']) {
+    await appMenu();
+    await menuChoice(title).press('Enter');
+    await infoPage(title);
+    await page.keyboard.press('Tab');
+    assert.ok(await dialog.evaluate(el => el.contains(document.activeElement)), title + ' lost keyboard focus');
+    await dismissInfo();
+    assert.equal(await query.inputValue(), 'PDF files');
+    assert.equal(await resultFilter.inputValue(), 'Sample');
+    assert.equal(await row.getAttribute('aria-pressed'), 'true');
+  }
+  assert.equal(await page.evaluate(() => window.updateChecks), 1);
+  assert.deepEqual(await page.evaluate(() => window.externalActions), []);
+  console.log('PASS', engine, 'Help and About preserve query, filter and selected result');
   await check('Search within results', 'Search within results', ['Cancel', 'Search results'],
     enter('Refinement query', 'receipt'));
   await check('Explore files', 'Explore files', ['Summarize']);
@@ -286,6 +347,26 @@ try {
   assert.ok(await enabled.isChecked());
   await button('Cancel', dialog).click();
   console.log('PASS', engine, 'Retry Apply');
+
+  for (const channel of ['store', 'apple']) {
+    await page.goto('https://tapp.test/index.html?channel=' + channel);
+    await appMenu();
+    await menuChoice('About Tapp Find').press('Enter');
+    await infoPage('About Tapp Find');
+    const card = await dialog.innerText();
+    assert.doesNotMatch(card, /GitHub/i);
+    if (channel === 'store') {
+      assert.match(card, /Rate on Microsoft Store/);
+      assert.match(card, /Check for Updates…/);
+    } else {
+      // No Mac App Store listing has been published for this app.
+      assert.doesNotMatch(card, /Open Mac App Store|Rate on|Check for Updates/);
+    }
+    await dismissInfo();
+    assert.equal(await page.evaluate(() => window.updateChecks), 0);
+    assert.deepEqual(await page.evaluate(() => window.externalActions), []);
+  }
+  console.log('PASS', engine, 'Store edition actions');
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();
