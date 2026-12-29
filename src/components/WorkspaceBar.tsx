@@ -1,5 +1,5 @@
 import React from 'react';
-import { Bookmark, BookmarkPlus, ChevronDown, ChevronLeft, ChevronRight, History, SquarePen, Settings, Trash2 } from 'lucide-react';
+import { ArrowUpCircle, Info, Bookmark, BookmarkPlus, ChevronDown, ChevronLeft, ChevronRight, History, SquarePen, Settings, Trash2 } from 'lucide-react';
 import appIcon from '../../src-tauri/icons/128x128.png';
 import { SidebarGroup, type FolderControls } from './FolderLocations';
 import { FolderChips, LocationPicker } from './LocationPicker';
@@ -92,6 +92,7 @@ function RecentSearches({ navigation, close }: { navigation: HistoryControls; cl
 }
 
 type Props = {
+  updates: { available: boolean; unread: boolean; open: () => void };
   sidebar: boolean;
   controls: FolderControls;
   library: Library;
@@ -102,7 +103,7 @@ type Props = {
   onAppearance: () => void;
 };
 
-export function WorkspaceBar({ sidebar, controls, library, navigation, busy, onNew, onSave, onAppearance }: Props) {
+export function WorkspaceBar({ updates, sidebar, controls, library, navigation, busy, onNew, onSave, onAppearance }: Props) {
   const { wrapper, open, close, toggle, panel } = usePopup();
   const mac = /Mac/.test(navigator.platform);
   return <>
@@ -126,6 +127,13 @@ export function WorkspaceBar({ sidebar, controls, library, navigation, busy, onN
           {!!navigation.recent.length && <RecentSearches navigation={navigation} close={close} />}
         </div>}
       </div>
+      <button className="icon-only app-updates" aria-label="App updates and What’s New"
+        aria-description={updates.available ? 'Update available' : updates.unread ? 'New release notes' : undefined}
+        title={updates.available ? 'Update available' : 'App updates and What’s New'}
+        aria-haspopup="dialog" onClick={updates.open}>
+        {updates.available ? <><ArrowUpCircle /><span className="update-caption">Update available</span></> : <Info />}
+        {(updates.available || updates.unread) && <span className="update-dot" aria-hidden="true" />}
+      </button>
       <button className="icon-only appearance-settings" onClick={onAppearance} aria-label="Appearance settings"
         aria-haspopup="dialog" aria-keyshortcuts={mac ? 'Meta+,' : 'Control+,'}
         title={mac ? 'Appearance settings (Cmd+,)' : 'Appearance settings (Ctrl+,)'}><Settings /></button>

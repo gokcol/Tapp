@@ -7,14 +7,17 @@ import { build } from 'vite';
 
 const require = createRequire(import.meta.url);
 const engine = process.argv[2] ?? 'chromium';
-const { minWidth: width, minHeight: height } = require('../src-tauri/tauri.conf.json').app.windows[0];
+const { app, version } = require('../src-tauri/tauri.conf.json');
+const { minWidth: width, minHeight: height } = app.windows[0];
 const { output } = await build({ logLevel: 'error', build: { write: false } });
 const assets = new Map(output.map(asset => ['/' + asset.fileName, asset.code ?? asset.source]));
 const types = { html: 'text/html', js: 'text/javascript', css: 'text/css', png: 'image/png' };
 
 // Exercise the production frontend and real modal behavior, without Tauri or user files.
-function mockDesktop() {
+function mockDesktop(installed) {
   localStorage.setItem('myfind-appearance', JSON.stringify({ text: 'extra' }));
+  const info = { installed, channel: 'github' };
+  window.updateChecks = 0;
   const callbacks = [];
   let failedOnce = false;
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
@@ -24,6 +27,10 @@ function mockDesktop() {
     async invoke(cmd, args) {
       switch (cmd) {
         case 'home': return '/sample';
+        case 'update_info': return info;
+        case 'check_for_updates':
+          window.updateChecks++;
+          return { ...info, available: false, version: null };
         case 'plugin:event|listen':
           return args.handler;
         case 'document_tools': return { languages: ['eng'], pdf: true };
@@ -54,11 +61,15 @@ try {
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   await page.route('**/*', route => {
-    const { pathname } = new URL(route.request().url());
+    const { origin, pathname } = new URL(route.request().url());
+    if (origin !== 'https://tapp.test') {
+      errors.push('Unexpected external request to ' + origin);
+      return route.abort();
+    }
     const body = assets.get(pathname);
     return body ? route.fulfill({ body, contentType: types[pathname.split('.').at(-1)] }) : route.abort();
   });
-  await page.addInitScript(mockDesktop);
+  await page.addInitScript(mockDesktop, version);
   await page.goto('https://tapp.test/index.html');
   const button = (name, scope = page) => scope.getByRole('button', { name, exact: true });
   const dialog = page.locator('dialog[open]');
@@ -71,6 +82,16 @@ try {
   }));
   const library = 'Saved searches';
 
+  // A control can be visible to Playwright but actually clipped or under a sticky footer.
+  async function visibleControl(locator, label) {
+    const visible = await locator.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return el.contains(hit) && r.top >= 0 && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
+    });
+    assert.ok(visible, 'Obscured control: ' + label);
+  }
+
   async function check(title, trigger, actions, { edit, fromLibrary, initialFocus } = {}) {
     const opener = button(fromLibrary ? library : trigger);
     const snapshot = await state();
@@ -82,14 +103,8 @@ try {
       assert.ok(await dialog.evaluate(el => el.matches(':modal') && el.contains(document.activeElement)), title + ' focus');
       if (initialFocus) assert.ok(await focused(initialFocus), title + ' initial focus');
       await edit?.();
-      // A control can be visible to Playwright but actually clipped or under a sticky footer.
       for (const label of ['Close', ...actions]) {
-        const visible = await button(label, dialog).evaluate(el => {
-          const r = el.getBoundingClientRect();
-          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-          return el.contains(hit) && r.top >= 0 && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
-        });
-        assert.ok(visible, title + ' obscured ' + label);
+        await visibleControl(button(label, dialog), title + ' ' + label);
       }
       if (dismiss === 'Escape') await page.keyboard.press('Escape');
       else await button(dismiss, dialog).click();
@@ -102,6 +117,44 @@ try {
 
   await query.waitFor();
   assert.equal(await page.locator('html').getAttribute('data-text'), 'extra');
+  const updates = button('App updates and What’s New');
+  await visibleControl(updates, 'App updates and What’s New');
+  for (const exit of ['Escape', 'Close', 'Done']) {
+    await updates.press('Enter');
+    await page.getByRole('dialog', { name: 'Tapp Find', exact: true }).waitFor();
+    assert.ok(await dialog.evaluate(el => el.matches(':modal') && el.contains(document.activeElement)));
+    for (const label of ['Close', 'Done', 'What’s New', 'Updates']) {
+      await visibleControl(button(label, dialog), label);
+    }
+    await button('What’s New', dialog).click();
+    assert.equal(await button('What’s New', dialog).getAttribute('aria-pressed'), 'true');
+    assert.ok((await dialog.innerText()).includes(version));
+    assert.equal(await page.evaluate(() => window.updateChecks), 0, 'Reading notes triggered an update check');
+    if (exit !== 'Escape') {
+      await button('Updates', dialog).click();
+      assert.equal(await button('Updates', dialog).getAttribute('aria-pressed'), 'true');
+      const automatic = dialog.getByRole('checkbox', { name: 'Automatically check for updates', exact: true });
+      assert.equal(await automatic.isChecked(), false);
+      const manual = button('Check for Updates', dialog);
+      await visibleControl(manual, 'Check for Updates');
+      assert.equal(await page.evaluate(() => window.updateChecks), 0);
+      if (exit === 'Done') {
+        await manual.click();
+        await dialog.getByText('Tapp Find is up to date').waitFor();
+        assert.equal(await page.evaluate(() => window.updateChecks), 1);
+        assert.equal(await automatic.isChecked(), false);
+      }
+    }
+    if (exit === 'Escape') await page.keyboard.press('Escape');
+    else {
+      await visibleControl(button(exit, dialog), exit);
+      await button(exit, dialog).click();
+    }
+    await dialog.waitFor({ state: 'detached' });
+    assert.ok(await focused(updates), 'App updates lost focus after ' + exit);
+  }
+  console.log('PASS', engine, width + 'x' + height, 'App updates and offline notes');
+
   await check('Appearance', 'Appearance settings', ['Cancel', 'Apply'], {
     edit: () => button('Dark', dialog).click(),
   });

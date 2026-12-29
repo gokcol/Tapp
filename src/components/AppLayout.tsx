@@ -24,6 +24,8 @@ import { readFolders, uniqueFolders, pathKey, containingFolder, FOLDER_LIMIT } f
 import { emptyView, exportRows, updateView } from '../resultView';
 import { APPEARANCE_KEY, Appearance, displayAppearance, readAppearance } from '../appearance';
 import { PERFORMANCE_KEY, currentPreset, readPerformance, resourceOptions } from '../performance';
+import { UpdatesDialog } from './UpdatesDialog';
+import { type UpdatePage, useAppUpdates } from './useAppUpdates';
 import { AppearanceDialog } from './AppearanceDialog';
 
 type SearchEvent =
@@ -52,8 +54,10 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
   const [appearance, setAppearance] = useState(readAppearance);
   const [showDetails, setShowDetails] = useState(true);
   const [showSidebar, setShowSidebar] = useState(() => localStorage.getItem('myfind-sidebar') === 'true');
-  const [dialog, setDialog] = useState<'search' | 'documents' | 'within' | 'explore' | FilterDialogState |
+  const [dialog, setDialog] = useState<UpdatePage | 'search' | 'documents' | 'within' | 'explore' | FilterDialogState |
     { type: 'delete-search'; index: number } | { type: 'appearance'; value: Appearance; sidebar: boolean } | null>(null);
+  const updatePage = dialog === 'updates' || dialog === 'whats-new' ? dialog : null;
+  const updates = useAppUpdates(updatePage ?? (dialog ? 'blocked' : null), setDialog);
   const preview = dialog && typeof dialog === 'object' && dialog.type === 'appearance' ? dialog : null;
   const display = preview?.value ?? appearance;
   const sidebar = preview?.sidebar ?? showSidebar;
@@ -553,7 +557,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
       <main>
         <SearchBar
           onDocuments={() => setDialog('documents')} indexed={indexed} ocr={!!ocrLanguage}
-          workspace={<WorkspaceBar sidebar={sidebar} controls={controls} library={library} navigation={navigation} busy={busy} onNew={newSearch}
+          workspace={<WorkspaceBar updates={updates} sidebar={sidebar} controls={controls} library={library} navigation={navigation} busy={busy} onNew={newSearch}
             onSave={() => { if (checkCriteria()) setDialog('search'); }}
             onAppearance={() => setDialog({ type: 'appearance', value: appearance, sidebar: showSidebar })} />}
           text={draft.text} setText={editQuery} inputRef={inputRef} onFocusResults={focusResults}
@@ -650,6 +654,7 @@ export function AppLayout({ onTheme }: { onTheme?: (theme: Appearance['theme']) 
         </footer>
       </main>
 
+      {updatePage && <UpdatesDialog page={updatePage} updates={updates} onPage={setDialog} onClose={() => setDialog(null)} />}
       {dialog === 'explore' && <Explore rows={filteredRows} current={selected} actions={actions}
         query={{ ...jobRefOptions.current, rules: [], local_index: indexed,
           ocr_language: ocrLanguage, policy: resourceOptions(performance).policy }}

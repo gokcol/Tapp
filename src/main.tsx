@@ -7,6 +7,7 @@ import './rules.css';
 import './results.css';
 import './toolbar.css';
 import './appearance.css';
+import './updates.css';
 import './discovery.css';
 import { AppLayout } from './components/AppLayout';
 

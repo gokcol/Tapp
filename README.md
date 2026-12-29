@@ -1,8 +1,8 @@
-# Tapp Find 2.2.0
+# Tapp Find 2.2.1
 
 **File & Content Search**
 
-[Version 2.2.0](docs/release-2.2.0.md) starts Hybrid scans immediately, searches large text files in smaller blocks and shows early results while ranking documents. [Performance comparison with v2.1](docs/benchmarks-2.2.0.md).
+[Version 2.2.1](docs/release-2.2.1.md) adds [app update checks and offline release notes](#app-updates). See the [2.2.0 performance comparison with v2.1](docs/benchmarks-2.2.0.md) for search speed and memory measurements.
 
 A local desktop file finder for macOS, Windows, and Linux. Built with Rust, Tauri 2, React, and TypeScript.
 
@@ -126,7 +126,7 @@ To build the Precision pack from the same verified source files, run `python3 sc
 
 #### Index & OCR
 
-Open **Index & OCR** below the query field. Indexing, automatic updates, live previews and OCR are off by default.
+Open **Index & OCR** below the query field. Indexing, automatic index updates, live previews and OCR are off by default.
 
 1. Choose one or more folders. Enable **Local index** and select **Apply** to build a searchable snapshot. Open **Index & OCR** to see counts, database size and progress. If you used manual indexing before 1.7, click the refresh button beside each existing folder once to add filenames and metadata.
 2. When each folder shows **Ready**, its filename and metadata snapshot is available. Document indexing may still be running. Choose **Local** from the search mode menu. All selected folders need a completed snapshot. Local checks matching paths and verifies file identity and permissions before reusing text. It skips missing or changed documents until they are refreshed. Use **Hybrid** for a fresh scan. Hybrid and Thorough can update cached text for opted-in folders as they search.
@@ -135,7 +135,7 @@ Open **Index & OCR** below the query field. Indexing, automatic updates, live pr
 
 The **Index** indicator stays in the footer while any folders are configured or the database occupies disk space. It shows total database size against the storage limit across all folders. Click it to open **Index & OCR** for status and controls. If a preview needs a ready index, choose **Hybrid** and press **Enter** for a fresh scan. If the index is temporarily busy, retry in a moment.
 
-If you quit during a full refresh, Tapp Find retries unfinished folders at the next launch, including manually indexed folders that still have indexing enabled. It rechecks the files and reuses unchanged document text. You can leave automatic updates off.
+If you quit during a full refresh, Tapp Find retries unfinished folders at the next launch, including manually indexed folders that still have indexing enabled. It rechecks the files and reuses unchanged document text. You can leave automatic index updates off.
 
 **Performance**
 
@@ -222,6 +222,16 @@ Results appear as the search runs. Select a file for details or double-click to 
 Use **×**, **Escape** or **Cancel** to discard pending edits. **Apply** saves settings and closes the dialog. **Save** stores a search or filter. Use **Close** to leave **Explore files**.
 
 In **Index & OCR**, folder actions and model imports take effect immediately. Clearing, rebuilding or removing index data asks for confirmation first. Choose **Keep index** to return to settings without changing the index. Cancelling settings cannot undo a confirmed action.
+
+## App updates
+
+Open **App updates and What’s New** beside **Appearance**. On macOS, you can also use the **Tapp Find** menu.
+
+- **What’s New** shows release notes saved with the app. You can read them offline.
+- **Updates → Check for Updates** checks for a newer version now.
+- **Automatically check for updates** is off by default. Turn it on for a daily check while Tapp Find is open. If a check fails, the app retries later. **Index & OCR → Update automatically** separately controls folder indexing.
+
+Standalone copies check GitHub for stable releases that match your operating system and processor. Microsoft Store installations use the Store for checks and updates. Tapp Find never downloads or installs an update in the background. The Store’s own automatic update settings still apply. [What an update check shares](PRIVACY.md#app-updates).
 
 ## Appearance
 

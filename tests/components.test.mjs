@@ -19,11 +19,15 @@ const calls = [];
 Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
   writeText: async text => calls.push({ command: 'copy', text }),
 } });
+const {version: installed} = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+let updateInfo, updateResponse, updateMenu;
 let indexState, nextExcerpts, nextReport, discoveryProgress, indexRequest;
 let revealError, chosenFolders, exportPath, dialogError, locations, searchStart;
 const { AppLayout } = loadComponents(fileURLToPath(new URL('../src/components/AppLayout.tsx', import.meta.url)), {
   '@tauri-apps/api/core': { Channel: class { constructor(handler) { this.onmessage = handler; } }, invoke: async (command, args) => {
     calls.push({ command, args });
+    if (command === 'update_info') return updateInfo;
+    if (command === 'check_for_updates') return updateResponse();
     if (command === 'document_tools') return { languages: ['eng', 'tur'], pdf: true };
     if (command === 'model_packs') return { compact: true, precision: false };
     if (command === 'import_model') return 'precision';
@@ -37,6 +41,10 @@ const { AppLayout } = loadComponents(fileURLToPath(new URL('../src/components/Ap
     if (command === 'search') return searchStart;
   } },
   '@tauri-apps/api/event': { listen: async (_name, listener) => {
+    if (_name === 'app-updates') {
+      updateMenu = listener;
+      return () => { updateMenu = undefined; };
+    }
     if (_name === 'discovery-progress') {
       discoveryProgress = listener;
       return () => { discoveryProgress = undefined; };
@@ -64,6 +72,8 @@ async function unmount() {
   container.remove();
 }
 beforeEach(async () => {
+  updateInfo = { channel: 'github', installed };
+  updateResponse = () => ({ ...updateInfo, available: false, version: null });
   indexState = nextExcerpts = nextReport = indexRequest = undefined;
   localStorage.clear();
   calls.length = 0;
@@ -2481,4 +2491,132 @@ test('opt-in live statistics stop sampling as soon as the search ends', async t 
   assert.equal(samples(), 2);
   await act(async () => t.mock.timers.tick(3000));
   assert.equal(samples(), 2);
+});
+
+const openUpdates = () => click(button('App updates and What’s New'));
+const savedUpdates = () => JSON.parse(localStorage.getItem('tapp-app-updates'));
+const updateChecks = () => calls.filter(call => call.command === 'check_for_updates');
+const autoCheckbox = () => container.querySelector('.update-auto input');
+const settleTimer = () => act(async () => new Promise(resolve => window.setTimeout(resolve, 15)));
+
+test('the installed release leads offline notes, then the toolbar remembers the visit', async () => {
+  const { releases } = loadComponents(fileURLToPath(new URL('../src/components/UpdatesDialog.tsx', import.meta.url)), {});
+  assert.equal(releases[0].version, installed);
+  await change(queryInput(), 'private query');
+  await openUpdates();
+  assert.ok(container.querySelector('.release-notes'));
+  assert.equal(savedUpdates().seenNotes, installed);
+  assert.equal(updateChecks().length, 0);
+  await click(button('Done'));
+  await openUpdates();
+  assert.equal(autoCheckbox().checked, false);
+  await click(button('Check for Updates'));
+  assert.match(container.querySelector('dialog').textContent, /up to date/);
+  assert.deepEqual(updateChecks(), [{ command: 'check_for_updates', args: undefined }]);
+  assert.equal(savedUpdates().automatic, false);
+  assert.doesNotMatch(JSON.stringify(savedUpdates()), /private query/);
+  await click(button('Done'));
+  assert.equal(queryInput().value, 'private query');
+});
+
+test('automatic checks opt in, notice and dismissal survive restart, and opening uses only the version', async () => {
+  updateResponse = () => ({ ...updateInfo, available: true, version: '3.2.1', url: 'https://example.com' });
+  await openUpdates();
+  await click(button('Updates'));
+  await click(autoCheckbox());
+  await settleTimer();
+  assert.equal(updateChecks().length, 1);
+  assert.equal(savedUpdates().automatic, true);
+  assert.match(container.querySelector('dialog').textContent, /3.2.1 is available/);
+  assert.doesNotMatch(JSON.stringify(savedUpdates()), /example.com/);
+  await click(button('Done'));
+  await unmount();
+  await mount();
+  await settleTimer();
+  assert.equal(updateChecks().length, 1);
+  assert.equal(container.querySelector('.app-updates').title, 'Update available');
+  await openUpdates();
+  await click(button('Dismiss this version'));
+  assert.equal(container.querySelector('.update-caption'), null);
+  await click(button('View release on GitHub'));
+  assert.deepEqual(calls.at(-1), { command: 'open_update_page', args: { version: '3.2.1' } });
+  await unmount();
+  await mount();
+  assert.equal(container.querySelector('.update-caption'), null);
+  await openUpdates();
+  await click(autoCheckbox());
+  assert.equal(savedUpdates().automatic, false);
+});
+
+test('closing or disabling during a check does not restart the request or re-enable checks', async () => {
+  const request = Promise.withResolvers();
+  updateResponse = () => request.promise;
+  await openUpdates();
+  await click(button('Updates'));
+  await click(autoCheckbox());
+  await settleTimer();
+  assert.equal(button('Check for Updates').disabled, true);
+  await click(button('Close'));
+  await openUpdates();
+  assert.equal(button('Check for Updates').disabled, true);
+  await click(autoCheckbox());
+  await click(button('Done'));
+  await act(async () => request.resolve({ ...updateInfo, available: true, version: '3.0.1' }));
+  assert.equal(savedUpdates().automatic, false);
+  assert.equal(container.querySelector('.update-caption'), null);
+  assert.equal(updateChecks().length, 1);
+});
+
+test('failed checks keep the Store path and can be retried immediately', async () => {
+  await unmount();
+  updateInfo = { channel: 'store', installed };
+  await mount();
+  updateResponse = () => { throw Error('Offline'); };
+  await openUpdates();
+  await click(button('Updates'));
+  await click(button('Check for Updates'));
+  assert.match(container.querySelector('dialog').textContent, /Offline/);
+  assert.doesNotMatch(container.querySelector('dialog').textContent, /GitHub|up to date/);
+  assert.equal(savedUpdates().lastCheck, 0);
+  updateResponse = () => ({ ...updateInfo, available: true, version: null });
+  await click(button('Check for Updates'));
+  assert.match(container.querySelector('dialog').textContent, /An update is available/);
+  assert.equal(savedUpdates().retryAt, 0);
+  await click(button('Open Microsoft Store'));
+  assert.deepEqual(calls.at(-1), { command: 'open_update_page', args: { version: null } });
+});
+
+test('native Mac menu opens offline notes or checks once and leaves other dialogs alone', async () => {
+  await unmount();
+  Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true });
+  try {
+    await mount();
+    await click(button('Appearance settings'));
+    await act(async () => updateMenu({ payload: 'check-updates' }));
+    assert.ok(container.querySelector('.appearance-dialog'));
+    await click(button('Cancel'));
+    await act(async () => updateMenu({ payload: 'whats-new' }));
+    assert.ok(container.querySelector('.release-notes'));
+    assert.equal(updateChecks().length, 0);
+    await act(async () => updateMenu({ payload: 'check-updates' }));
+    assert.equal(updateChecks().length, 1);
+    assert.match(container.querySelector('dialog').textContent, /up to date/);
+  } finally {
+    delete navigator.platform;
+  }
+});
+
+test('a temporary installation detection error requires identification before a manual retry', async () => {
+  await unmount();
+  updateInfo = Promise.reject(new Error('Identity unavailable'));
+  await mount();
+  await openUpdates();
+  assert.match(container.querySelector('dialog').textContent, /Identity unavailable/);
+  assert.equal(updateChecks().length, 0);
+  assert.equal(autoCheckbox().disabled, true);
+  updateInfo = { channel: 'store', installed };
+  await click(button('Check for Updates'));
+  assert.equal(updateChecks().length, 1);
+  assert.equal(savedUpdates().channel, 'store');
+  assert.match(container.querySelector('dialog').textContent, /up to date/);
 });

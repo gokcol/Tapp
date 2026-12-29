@@ -4,6 +4,7 @@ mod locations;
 mod matcher;
 mod resources;
 mod search;
+mod updates;
 use matcher::content::{discovery, maintenance};
 use std::io::{self, BufWriter, Write};
 use std::sync::{
@@ -213,13 +214,28 @@ async fn export_csv(path: String, rows: Vec<search::FileEntry>) -> Result<(), St
     .map_err(|e| e.to_string())
 }
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(updates::menu).on_menu_event(|app, event| {
+        let action = event.id().as_ref();
+        if matches!(action, "check-updates" | "whats-new") {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+                let _ = window.emit("app-updates", action);
+            }
+        }
+    });
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(Jobs::default())
         .manage(maintenance::Service::default())
         .invoke_handler(tauri::generate_handler![
             home,
+            updates::update_info,
+            updates::check_for_updates,
+            updates::open_update_page,
             locations::search_locations,
             search,
             discover,

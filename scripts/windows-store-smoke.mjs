@@ -75,6 +75,27 @@ try {
   await page.reload();
   await page.setViewportSize({width:960, height:640});
   assert.ok(await page.locator('.workspace-bar').evaluate(el => el.scrollWidth <= el.clientWidth));
+  // The disposable MSIX is sideloaded. Check that it stays on the Store
+  // channel and explains why no live Store lookup is possible.
+  await page.getByRole('button', {name:'App updates and What’s New', exact:true}).click();
+  const updates = page.getByRole('dialog', {name:'Tapp Find', exact:true});
+  const updateButton = name => updates.getByRole('button', {name, exact:true});
+  const {version} = JSON.parse(await readFile('package.json', 'utf8'));
+  await updateButton('What’s New').click();
+  await updates.getByRole('button', {name:'What’s New', exact:true, pressed:true}).waitFor();
+  await updates.filter({hasText:version}).waitFor();
+  await updateButton('Updates').click();
+  await updates.getByRole('button', {name:'Updates', exact:true, pressed:true}).waitFor();
+  await updates.filter({hasText:'Microsoft Store'}).waitFor();
+  const automatic = updates.getByRole('checkbox', {name:'Automatically check for updates', exact:true});
+  assert.equal(await automatic.isChecked(), false);
+  await updateButton('Check for Updates').click();
+  await updates.filter({hasText:'sideloaded Windows package'}).waitFor();
+  assert.match(await updates.innerText(), /Microsoft Store/);
+  assert.doesNotMatch(await updates.innerText(), /GitHub/i);
+  assert.equal(await automatic.isChecked(), false);
+  await updateButton('Done').click();
+  await updates.waitFor({state:'hidden'});
   const query = page.getByRole('textbox', {name:'Search query', exact:true});
   const results = page.getByRole('group', {name:'Search results', exact:true});
   const report = results.getByRole('button', {name:/Annual report\.pdf/});
@@ -264,7 +285,7 @@ try {
   await page.getByRole('button', {name: 'Clear entire index'}).click();
   await page.getByRole('button', {name: 'Confirm deletion for all folders'}).click();
   await page.getByText('Index cleared for all folders.', {exact:true}).waitFor();
-  await writeFile(join(output, 'native-smoke.json'), JSON.stringify({packagedActivation:true,metadataSearch:true,naturalLanguageRules:true,unicodeFileNames:true,csvFormulaEscaping:true,favorites:true,recentFolders:true,resultFilter:true,compactRows:true,openFolder:true,indexStatus,workspaceAndSidebar:true,appearanceRoundTrip:true,contentSearch:true,highlightedExcerpt:true,localIndexReuseAndClear:true,livePreview:true,localSnapshot:true,withinResults:true,expression:true,matchPaging:true,smartTopics:true,relatedDocuments:true,citedAnswers:true},null,2));
+  await writeFile(join(output, 'native-smoke.json'), JSON.stringify({packagedActivation:true,storeUpdateRouting:true,metadataSearch:true,naturalLanguageRules:true,unicodeFileNames:true,csvFormulaEscaping:true,favorites:true,recentFolders:true,resultFilter:true,compactRows:true,openFolder:true,indexStatus,workspaceAndSidebar:true,appearanceRoundTrip:true,contentSearch:true,highlightedExcerpt:true,localIndexReuseAndClear:true,livePreview:true,localSnapshot:true,withinResults:true,expression:true,matchPaging:true,smartTopics:true,relatedDocuments:true,citedAnswers:true},null,2));
 } catch (error) {
   if (page) {
     await page.screenshot({path:join(output, 'failure.png')}).catch(()=>{});
